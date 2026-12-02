@@ -1,11 +1,103 @@
 menu "Desk assistant"
 
+    config DESK_UI_ENABLE
+        bool "Enable local display and touch test"
+        default y
+        help
+            Initialize the StackChan head display, power controller, and touch
+            controller. Holding the screen changes the face locally. No audio
+            capture or backend touch events are implemented by this test.
+
     config DESK_WIFI_SSID
         string "Wi-Fi network name (SSID)"
         default ""
         help
             Enter the exact 2.4 GHz Wi-Fi network name. Leave empty to run
             the boot test without networking. Enterprise Wi-Fi is not implemented.
+
+    config DESK_AUDIO_TEST_ENABLE
+        bool "Enable push-to-talk audio (bypasses Pi event WebSocket)"
+        depends on DESK_UI_ENABLE
+        default n
+        help
+            Play a startup tone. Hold the screen to record up to two seconds,
+            then release to play the recording locally by default. Enable the
+            HTTPS echo or AI assistant option below to upload deliberately
+            recorded clips to the Pi. The event WebSocket is bypassed.
+
+    config DESK_AUDIO_VOLUME
+        int "Local test speaker volume"
+        depends on DESK_AUDIO_TEST_ENABLE
+        range 10 75
+        default 60
+
+    config DESK_TLS_ENABLE
+        bool "Verify Pi HTTPS and WSS connections with paired certificate"
+        default n
+
+    config DESK_TLS_CERT_FILE
+        string "Paired Pi certificate file"
+        depends on DESK_TLS_ENABLE
+        default "main/pi-server-cert.pem"
+
+    config DESK_TLS_BOOTSTRAP_EPOCH
+        string "UTC clock seed written by pairing helper"
+        depends on DESK_TLS_ENABLE
+        default "0"
+
+    config DESK_AUDIO_ECHO_ENABLE
+        bool "Send captured audio through Pi HTTPS echo before playback"
+        depends on DESK_AUDIO_TEST_ENABLE && DESK_TLS_ENABLE && !DESK_AUDIO_ASSISTANT_ENABLE
+        default n
+
+    config DESK_PI_AUDIO_ECHO_URL
+        string "Pi HTTPS audio echo URL"
+        depends on DESK_AUDIO_ECHO_ENABLE
+        default "https://172.28.103.33:8443/audio/echo"
+
+    config DESK_AUDIO_ASSISTANT_ENABLE
+        bool "Send push-to-talk recordings to Pi/OpenAI and play AI replies"
+        depends on DESK_AUDIO_TEST_ENABLE && DESK_TLS_ENABLE
+        default n
+
+    config DESK_PI_AUDIO_ASSISTANT_URL
+        string "Pi HTTPS AI voice URL"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default "https://172.28.103.33:8443/audio/assistant"
+
+    config DESK_AUDIO_MIC_CHANNEL
+        int "Local test microphone channel (0=left, 1=right)"
+        depends on DESK_AUDIO_TEST_ENABLE
+        range 0 1
+        default 0
+
+    config DESK_DEVICE_LINK_ENABLE
+        bool "Enable Pi device link instead of local touch feedback"
+        depends on DESK_UI_ENABLE
+        select WS_TRANSPORT
+        default n
+        help
+            Send touch events to the Pi and apply its face commands. An offline
+            backend shows an error face; touches are not saved for later replay.
+
+    config DESK_PI_WEBSOCKET_URL
+        string "Pi WebSocket URL"
+        depends on DESK_DEVICE_LINK_ENABLE
+        default "ws://172.28.103.33:8000/device"
+
+    config DESK_DEVICE_ID
+        string "Device ID"
+        depends on DESK_DEVICE_LINK_ENABLE || DESK_AUDIO_ECHO_ENABLE || DESK_AUDIO_ASSISTANT_ENABLE
+        default "stackchan-01"
+
+    config DESK_DEVICE_TOKEN
+        string "Device pairing token"
+        depends on DESK_DEVICE_LINK_ENABLE || DESK_AUDIO_ECHO_ENABLE || DESK_AUDIO_ASSISTANT_ENABLE
+        default ""
+        help
+            Copy the Pi's .device-token value here. Do not post it in chat or
+            commit sdkconfig or built firmware containing it. Use paired TLS
+            for audio transfer and physical actions on shared networks.
 
     config DESK_WIFI_PASSWORD
         string "Wi-Fi password (empty for open networks)"

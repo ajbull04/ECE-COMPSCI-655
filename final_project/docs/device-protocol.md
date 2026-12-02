@@ -55,4 +55,6 @@ Response:
 {"type":"heartbeat_ack"}
 ```
 
-Unknown messages, invalid fields, and acknowledgments for unknown command IDs close the connection with code 1008. All messages are JSON objects. Limit the WebSocket receive buffer in firmware and acknowledge each command promptly. The server caps unacknowledged commands at 32, then requires reconnecting. This milestone has no automatic command retries or persistence.
+Unknown messages, invalid fields, and acknowledgments for unknown command IDs close the connection with code 1008. All messages are JSON objects. The firmware accepts server JSON frames up to 511 bytes and acknowledges each command after applying it. It reassembles transport chunks within a frame; RFC continuation frames are not supported in this small-message milestone. The server caps unacknowledged commands at 32, then requires reconnecting. This milestone has no automatic command retries or command persistence. The pairing helper preserves the token across backend restarts.
+
+Real-device setup: [pair and test](device-link.md).

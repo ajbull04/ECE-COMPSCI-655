@@ -1,0 +1,8 @@
+menu "StackChan codec driver support"
+    config CODEC_AW88298_SUPPORT
+        bool
+        default y
+    config CODEC_ES7210_SUPPORT
+        bool
+        default y
+endmenu

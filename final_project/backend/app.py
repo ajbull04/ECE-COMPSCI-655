@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -11,6 +12,9 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from backend.audio import audio_router
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class Message(BaseModel):
@@ -54,7 +58,7 @@ class Device:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-def create_app(token: str | None = None) -> FastAPI:
+def create_app(token: str | None = None, *, voice_provider=None) -> FastAPI:
     devices: dict[str, Device] = {}
     configured_token = token
 
@@ -76,6 +80,8 @@ def create_app(token: str | None = None) -> FastAPI:
     async def require_token(authorization: str | None = Header(default=None)):
         if not authorized(authorization):
             raise HTTPException(401, "Invalid device token")
+
+    app.include_router(audio_router(require_token, voice_provider))
 
     async def send_face(device, state):
         # Only one write at a time, including commands sent by HTTP requests.
@@ -138,6 +144,7 @@ def create_app(token: str | None = None) -> FastAPI:
             device = Device(socket=socket)
             devices[device_id] = device
             await socket.send_json({"type": "hello_ack", "protocol": 1, "device_id": device_id})
+            logger.info("Device registered: %s", device_id)
             while True:
                 raw = await asyncio.wait_for(socket.receive_json(), timeout=60)
                 if not isinstance(raw, dict):
@@ -149,6 +156,7 @@ def create_app(token: str | None = None) -> FastAPI:
                         async with device.send_lock:
                             await socket.send_json({"type": "heartbeat_ack"})
                     else:
+                        logger.info("Device %s event: %s", device_id, event.name)
                         await send_face(device, "listening" if event.name == "ptt_pressed" else "idle")
                 elif raw.get("type") == "ack":
                     ack = Ack.model_validate(raw)
@@ -156,6 +164,7 @@ def create_app(token: str | None = None) -> FastAPI:
                     if original is None:
                         raise ValueError("Unknown command acknowledgment")
                     device.last_result = ack.model_dump()
+                    logger.info("Device %s command %s acknowledged: %s", device_id, ack.command_id, ack.status)
                     if ack.status == "ok":
                         device.reported_face = original["args"]["state"]
                 else:
@@ -171,6 +180,7 @@ def create_app(token: str | None = None) -> FastAPI:
         finally:
             if device is not None and devices.get(device_id) is device:
                 del devices[device_id]
+                logger.info("Device disconnected: %s", device_id)
 
     return app
 

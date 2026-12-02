@@ -4,7 +4,7 @@ Build with the existing course ESP-IDF 5.5.0 installation. This project uses C, 
 
 ## First milestone
 
-The firmware prints a boot banner, ESP-IDF version, Wi-Fi station MAC address, and heartbeat every five seconds. When configured, it joins Wi-Fi and checks the Pi's health endpoint. It does not initialize the board's power-management chips, display, touch, microphone, speaker, camera, or motors. A blank screen after flashing this network test is expected. Device WebSocket messaging has not been implemented yet.
+The firmware prints a boot banner, ESP-IDF version, Wi-Fi station MAC address, and heartbeat every five seconds. It joins configured Wi-Fi and checks the Pi's health endpoint. Native display/touch, Pi-mediated touch commands, and local microphone/voice playback have passed on hardware. [Encrypted audio echo](../docs/https-audio-echo.md) has also passed on hardware. [OpenAI voice mode](../docs/openai-voice.md) is implemented and compiles; live cloud and physical 24 kHz playback remain to be tested. The short startup tone is still a diagnostic item. Camera capture, MCP tools, and motors are not implemented yet.
 
 Do not copy ESP32-S3-BOX-3 peripheral pin assignments from the course labs: StackChan has different hardware wiring. Display/audio integration will require the correct power-management and IO-expander setup. The ESP-IDF CoreS3 BSP is a useful reference, but StackChan-specific hardware must be checked against the manufacturer's schematics before use.
 
@@ -45,7 +45,7 @@ Expected log lines include:
 Desk assistant native ESP-IDF firmware started
 ESP-IDF version: ...
 Wi-Fi station MAC: ...
-Network test: display, audio, camera and motors are not initialized
+Bring-up: audio, camera and motors are not initialized
 Firmware alive, heartbeat=0, free_heap=...
 ```
 
@@ -102,10 +102,10 @@ The request repeats about every 30 seconds while connected. Wi-Fi failures retry
 
 ## Next implementation steps
 
-1. Verify Wi-Fi and the Pi `/health` endpoint on physical hardware.
-2. Add the correct StackChan power, display, and touch drivers.
-3. Implement `../docs/device-protocol.md`: touch events, face commands, acknowledgments, heartbeat, reconnect.
-4. Implement turn-based audio capture/upload and response playback.
+1. Wi-Fi and the Pi `/health` endpoint have passed on the user's hardware.
+2. The native local display/touch test has passed on physical hardware.
+3. The paired touch-event/face-command round trip has passed on hardware.
+4. Local voice playback passed. Verify TLS/audio echo using `../docs/https-audio-echo.md`.
 5. Add MCP-backed lamp control, PIR arrival detection, local timers, and requested camera capture.
 
 References:

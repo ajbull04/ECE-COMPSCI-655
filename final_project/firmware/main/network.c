@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "nvs_flash.h"
+#include "desk_tls.h"
 
 #define CONNECTED_BIT BIT0
 #define RETRY_BIT BIT1
@@ -32,6 +33,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupClearBits(s_network_events, RETRY_BIT);
         xEventGroupSetBits(s_network_events, CONNECTED_BIT);
         ESP_LOGI(TAG, "StackChan IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        desk_tls_start_time_sync();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         xEventGroupClearBits(s_network_events, CONNECTED_BIT);
         ESP_LOGW(TAG, "IP address lost; waiting for DHCP");
@@ -108,6 +110,7 @@ bool desk_probe_pi(void)
         .url = CONFIG_DESK_PI_HEALTH_URL,
         .timeout_ms = 5000,
         .disable_auto_redirect = true,
+        .cert_pem = desk_tls_certificate(),
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {

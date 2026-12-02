@@ -1,6 +1,6 @@
 # AI desk assistant
 
-StackChan is the physical interface, a Raspberry Pi runs the backend, and a cloud model will provide reasoning. This first milestone implements device messaging only. Audio, camera transfer, MCP, sensors, and lamp control are subsequent milestones.
+StackChan is the physical interface, a Raspberry Pi runs the backend, and OpenAI provides voice responses. Device messaging, display/touch, microphone/speaker playback, and encrypted Pi audio echo have passed on hardware. The next milestone is [the first OpenAI voice exchange](docs/openai-voice.md): implementation and offline checks are complete; live cloud and 24 kHz speaker playback still need testing. Camera, MCP tools, sensors, and lamp control are subsequent milestones.
 
 ## 1. Prepare the Pi
 
@@ -24,7 +24,7 @@ sudo apt install -y python3-venv python3-pip
 Copy this project directory from your laptop to the Pi. Run the following **on the laptop from this project's directory**, substituting your Pi username:
 
 ```sh
-rsync -av --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.env' ./ YOUR_USERNAME@desk-assistant.local:~/desk-assistant/
+rsync -av --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.env' --exclude='.openai*' --exclude='.device-token' --exclude='.tls/' --exclude='firmware/' ./ YOUR_USERNAME@desk-assistant.local:~/desk-assistant/
 ```
 
 Do not copy the laptop's virtual environment to the Pi; create a fresh one there.
@@ -83,7 +83,7 @@ Before flashing custom firmware, test the factory microphone, speaker, touch, di
 
 Use the course's ESP-IDF toolchain, not Arduino IDE. The native C project in `firmware/` starts at `app_main()`, prints a boot message, Wi-Fi MAC address, and heartbeat, and supports a configurable Wi-Fi/Pi health test. Configure the SSID in `idf.py menuconfig` before testing networking. See [firmware setup and flashing](firmware/README.md). The existing Mac installation is ESP-IDF 5.5.0 at `/Users/ajbull/esp/esp-idf`.
 
-Next we will implement the protocol in `docs/device-protocol.md` in firmware: report touch press/release, display the requested face, and acknowledge after applying it. The HTTP health test is the first connectivity check; the physical drivers and WebSocket connection are still to be added.
+The real StackChan-to-Pi HTTP health test, native display/touch test, authenticated WebSocket touch/face round trip, and local microphone/voice-playback test have passed on hardware. The short startup tone was not audible and has been lengthened for diagnosis. The next step is [encrypted audio echo](docs/https-audio-echo.md): pair the Pi certificate, upload PCM over HTTPS, validate its echo, and play it back. Software tests and firmware compilation pass; this encrypted hardware round trip still needs verification. Local test modes remain available.
 
 ## Backend endpoints
 
