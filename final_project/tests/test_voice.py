@@ -201,6 +201,7 @@ def test_ai_pairing_and_echo_rollback_preserve_hardware_settings(tmp_path):
     assert "CONFIG_DESK_AUDIO_ASSISTANT_ENABLE=y" in result
     assert "# CONFIG_DESK_AUDIO_ECHO_ENABLE is not set" in result
     assert '"https://127.0.0.1:8443/audio/assistant"' in result
+    assert '"https://127.0.0.1:8443/alarms"' in result
     configure(config, token, "127.0.0.1", tls=True, audio_echo=True, certificate=cert)
     result = config.read_text()
     assert "CONFIG_DESK_AUDIO_ECHO_ENABLE=y" in result

@@ -65,6 +65,11 @@ menu "Desk assistant"
         depends on DESK_AUDIO_ASSISTANT_ENABLE
         default "https://172.28.103.33:8443/audio/assistant"
 
+    config DESK_PI_ALARMS_URL
+        string "Pi HTTPS alarms base URL (no trailing slash)"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default "https://172.28.103.33:8443/alarms"
+
     config DESK_AUDIO_MIC_CHANNEL
         int "Local test microphone channel (0=left, 1=right)"
         depends on DESK_AUDIO_TEST_ENABLE

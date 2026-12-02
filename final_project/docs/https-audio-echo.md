@@ -9,7 +9,7 @@ Exit an active serial monitor with Ctrl+]. On the Mac:
 ```sh
 rsync -av \
   --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' \
-  --exclude='.env' --exclude='.openai*' --exclude='.device-token' --exclude='.tls/' --exclude='firmware/' \
+  --exclude='.env' --exclude='.openai*' --exclude='.state/' --exclude='.device-token' --exclude='.tls/' --exclude='firmware/' \
   /Users/ajbull/ECE655/ECE-COMPSCI-655/final_project/ \
   ajbull@172.28.103.33:~/desk-assistant/
 ```

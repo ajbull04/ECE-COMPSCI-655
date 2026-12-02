@@ -50,6 +50,7 @@ def configure(config_path, token_path, host, *, tls=False, audio_echo=False, ass
     if assistant:
         settings["CONFIG_DESK_AUDIO_TEST_ENABLE"] = "y"
         settings["CONFIG_DESK_PI_AUDIO_ASSISTANT_URL"] = json.dumps(f"https://{address}:8443/audio/assistant")
+        settings["CONFIG_DESK_PI_ALARMS_URL"] = json.dumps(f"https://{address}:8443/alarms")
     if audio_echo:
         settings["CONFIG_DESK_AUDIO_TEST_ENABLE"] = "y"
         settings["CONFIG_DESK_PI_AUDIO_ECHO_URL"] = json.dumps(f"https://{address}:8443/audio/echo")

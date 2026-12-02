@@ -2,6 +2,7 @@
 import asyncio
 import logging
 
+from backend.timer_tools import TimerTools
 from backend.voice import MAX_REPLY_BYTES, VoiceError, openai_reply
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -43,7 +44,7 @@ async def read_pcm(request: Request):
     return pcm
 
 
-def audio_router(require_token, voice_provider=None):
+def audio_router(require_token, voice_provider=None, timer_store=None):
     router = APIRouter()
     busy = asyncio.Lock()
 
@@ -64,7 +65,13 @@ def audio_router(require_token, voice_provider=None):
             raise HTTPException(429, "Assistant is busy; try again after the current reply")
         async with busy:
             try:
-                reply = await asyncio.wait_for((voice_provider or openai_reply)(pcm), timeout=80)
+                async def generate():
+                    if voice_provider:
+                        return await voice_provider(pcm)
+                    async with TimerTools(timer_store) as tools:
+                        return await openai_reply(pcm, tools=tools)
+
+                reply = await asyncio.wait_for(generate(), timeout=80)
                 if not reply or len(reply) % 2 or len(reply) > MAX_REPLY_BYTES:
                     raise VoiceError("Invalid voice reply length")
             except VoiceError as exc:

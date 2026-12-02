@@ -9,7 +9,7 @@ On the Mac, copy the backend and helper scripts without overwriting any Pi token
 ```sh
 rsync -av \
   --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' \
-  --exclude='.env' --exclude='.openai*' --exclude='.device-token' --exclude='firmware/' \
+  --exclude='.env' --exclude='.openai*' --exclude='.state/' --exclude='.device-token' --exclude='firmware/' \
   /Users/ajbull/ECE655/ECE-COMPSCI-655/final_project/ \
   ajbull@172.28.103.33:~/desk-assistant/
 ```

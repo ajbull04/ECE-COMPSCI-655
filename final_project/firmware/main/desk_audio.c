@@ -16,12 +16,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "audio_transport.h"
+#include "alarm_link.h"
 
 #define SAMPLE_RATE 16000
 #define RECORD_SAMPLES (SAMPLE_RATE * 2)
 #define CHUNK_FRAMES 256
 
-typedef enum { AUDIO_STARTING, AUDIO_IDLE, AUDIO_RECORDING, AUDIO_PLAYING } audio_state_t;
+typedef enum { AUDIO_STARTING, AUDIO_IDLE, AUDIO_RECORDING, AUDIO_PLAYING, AUDIO_ALARM } audio_state_t;
 static const char *TAG = "desk_audio";
 static atomic_bool s_pressed;
 static atomic_int s_state = AUDIO_STARTING;
@@ -96,6 +97,36 @@ static esp_err_t play_tone(void)
     codec_result(esp_codec_dev_close(s_speaker), "Close speaker");
     return err;
 }
+
+#if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
+static esp_err_t play_alarm(void)
+{
+    ESP_RETURN_ON_ERROR(speaker_open(SAMPLE_RATE), TAG, "Alarm speaker setup failed");
+    int16_t stereo[CHUNK_FRAMES * 2] = {0};
+    esp_err_t err = ESP_OK;
+    // Warm up the amplifier, then sound three bounded pulses with short gaps.
+    for (int i = 0; i < 16 && err == ESP_OK; i++) err = write_stereo(stereo, CHUNK_FRAMES);
+    for (int pulse = 0; pulse < 3 && err == ESP_OK; pulse++) {
+        const int total = SAMPLE_RATE * 2 / 5;
+        for (int offset = 0; offset < total && err == ESP_OK; offset += CHUNK_FRAMES) {
+            int frames = total - offset;
+            if (frames > CHUNK_FRAMES) frames = CHUNK_FRAMES;
+            for (int i = 0; i < frames; i++) {
+                float envelope = fminf(1.0f, fminf((offset + i) / 160.0f, (total - offset - i) / 160.0f));
+                int hz = pulse % 2 ? 1320 : 880;
+                int16_t value = (int16_t)(9000.0f * envelope * sinf(6.2831853f * hz * (offset + i) / SAMPLE_RATE));
+                stereo[i * 2] = stereo[i * 2 + 1] = value;
+            }
+            err = write_stereo(stereo, frames);
+        }
+        memset(stereo, 0, sizeof(stereo));
+        for (int i = 0; i < 10 && err == ESP_OK; i++) err = write_stereo(stereo, CHUNK_FRAMES);
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_err_t close = codec_result(esp_codec_dev_close(s_speaker), "Close alarm speaker");
+    return err == ESP_OK ? close : err;
+}
+#endif
 
 static esp_err_t record_voice(size_t *count)
 {
@@ -203,15 +234,29 @@ static void audio_task(void *unused)
     }
     atomic_store(&s_state, AUDIO_IDLE);
 #if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
-    ESP_LOGI(TAG, "AUDIO MODE: OpenAI via Pi; AI-generated voice, no tools yet");
+    ESP_LOGI(TAG, "AUDIO MODE: OpenAI via Pi; MCP timer tools and local alarm playback");
 #elif CONFIG_DESK_AUDIO_ECHO_ENABLE
     ESP_LOGI(TAG, "AUDIO MODE: Pi HTTPS echo; recordings are sent only after release");
 #endif
     ESP_LOGI(TAG, "LOCAL AUDIO READY: hold screen and speak; release for playback (max 2 seconds)");
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (!atomic_load(&s_pressed)) continue;
-        atomic_store(&s_state, AUDIO_RECORDING);
+#if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
+        if (atomic_load(&s_state) == AUDIO_ALARM) {
+            ESP_LOGI(TAG, "ALARM PLAYBACK STARTED");
+            desk_ui_set_face("speaking");
+            esp_err_t alarm_error = play_alarm();
+            desk_ui_set_face(alarm_error == ESP_OK ? "idle" : "error");
+            ESP_LOGI(TAG, "ALARM PLAYBACK %s", alarm_error == ESP_OK ? "COMPLETE" : "FAILED");
+            desk_alarm_complete(alarm_error == ESP_OK);
+            atomic_store(&s_state, AUDIO_IDLE);
+            continue;
+        }
+#endif
+        if (!atomic_load(&s_pressed)) {
+            atomic_store(&s_state, AUDIO_IDLE);
+            continue;
+        }
         desk_ui_set_face("listening");
         ESP_LOGI(TAG, "LOCAL RECORDING STARTED");
         size_t count = 0;
@@ -309,7 +354,22 @@ esp_err_t desk_audio_start(void)
 void desk_audio_touch(bool pressed)
 {
     atomic_store(&s_pressed, pressed);
-    if (pressed && s_task && atomic_load(&s_state) == AUDIO_IDLE) {
+    int expected = AUDIO_IDLE;
+    if (pressed && s_task && atomic_compare_exchange_strong(&s_state, &expected, AUDIO_RECORDING)) {
         xTaskNotifyGive(s_task);
     }
+}
+
+bool desk_audio_idle(void)
+{
+    return atomic_load(&s_state) == AUDIO_IDLE && !atomic_load(&s_pressed);
+}
+
+bool desk_audio_request_alarm(void)
+{
+    int expected = AUDIO_IDLE;
+    if (!s_task || atomic_load(&s_pressed) ||
+        !atomic_compare_exchange_strong(&s_state, &expected, AUDIO_ALARM)) return false;
+    xTaskNotifyGive(s_task);
+    return true;
 }

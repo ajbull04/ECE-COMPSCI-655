@@ -1,7 +1,7 @@
 """One push-to-talk exchange over OpenAI's GA Realtime WebSocket API.
 
 No API key on the robot; no recordings or transcripts written to disk. Each
-request opens a fresh session, so conversation memory and tools aren't enabled.
+request opens a fresh session; the Pi supplies its local MCP timer tools.
 """
 import asyncio
 import base64
@@ -65,7 +65,7 @@ def pcm_16_to_24(pcm):
     return struct.pack(f"<{len(output)}h", *output)
 
 
-async def openai_reply(pcm, *, connector=connect):
+async def openai_reply(pcm, *, connector=connect, tools=None):
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
         raise VoiceError("OpenAI is not configured; run scripts/configure_openai.py on the Pi")
@@ -87,13 +87,16 @@ async def openai_reply(pcm, *, connector=connect):
 
                 while (await receive()).get("type") != "session.created":
                     pass
-                await send({"type": "session.update", "session": {
+                session = {
                     "type": "realtime", "output_modalities": ["audio"],
                     "instructions": (
                         "You are a friendly AI desk assistant. Reply in one short sentence, "
                         "at most 25 words, in English. Your voice is AI-generated. "
-                        "You have no connected tools or physical controls yet. Never claim "
-                        "to set an alarm, change lights, see the room, or perform an action. "
+                        "Use a timer tool when asked to set, list, or cancel timers. Only confirm "
+                        "a timer action after the tool returns ok=true. If duration is missing or "
+                        "unclear, ask the user; never invent it. Convert durations to whole seconds. "
+                        "cancel_timers cancels ALL timers; clarify requests to cancel just one. "
+                        "You cannot change lights or see the room yet; never claim those actions. "
                         "If the recording is unclear, ask the user to repeat it."
                     ),
                     "audio": {
@@ -102,7 +105,11 @@ async def openai_reply(pcm, *, connector=connect):
                         "output": {"format": {"type": "audio/pcm", "rate": 24000},
                                    "voice": "marin"},
                     },
-                }})
+                }
+                if tools:
+                    session["tools"] = tools.definitions
+                    session["tool_choice"] = "auto"
+                await send({"type": "session.update", "session": session})
                 while (await receive()).get("type") != "session.updated":
                     pass
                 await send({"type": "input_audio_buffer.append",
@@ -110,6 +117,8 @@ async def openai_reply(pcm, *, connector=connect):
                 await send({"type": "input_audio_buffer.commit"})
                 await send({"type": "response.create", "response": {"output_modalities": ["audio"]}})
                 reply = bytearray()
+                handled_calls = set()
+                used_tool_round = False
                 while True:
                     event = await receive()
                     if event.get("type") == "response.output_audio.delta":
@@ -122,6 +131,36 @@ async def openai_reply(pcm, *, connector=connect):
                             details = event.get("response", {}).get("status_details") or {}
                             raise VoiceError("OpenAI did not complete the voice reply: " +
                                              provider_error(details.get("error")))
+                        calls = [item for item in event.get("response", {}).get("output", [])
+                                 if item.get("type") == "function_call"]
+                        if calls:
+                            if all(item.get("call_id") in handled_calls for item in calls):
+                                continue  # Duplicate completion event; don't execute again.
+                            if not tools or used_tool_round:
+                                raise VoiceError("Unexpected additional timer tool call")
+                            for item in calls:
+                                call_id = item.get("call_id")
+                                if not isinstance(call_id, str) or not 1 <= len(call_id) <= 128:
+                                    raise VoiceError("Timer tool call has no valid ID")
+                                result = {"ok": False, "error": "Only one timer tool call is supported per request"}
+                                if len(calls) == 1:
+                                    try:
+                                        arguments = json.loads(item.get("arguments", ""))
+                                    except (ValueError, TypeError):
+                                        result = {"ok": False, "error": "Invalid tool argument JSON"}
+                                    else:
+                                        result = await tools.call(item.get("name"), arguments, call_id)
+                                await send({"type": "conversation.item.create", "item": {
+                                    "type": "function_call_output", "call_id": call_id,
+                                    "output": json.dumps(result),
+                                }})
+                                handled_calls.add(call_id)
+                            used_tool_round = True
+                            reply.clear()  # Don't play a pre-tool promise as confirmation.
+                            await send({"type": "response.create", "response": {
+                                "output_modalities": ["audio"], "tool_choice": "none",
+                            }})
+                            continue
                         if not reply or len(reply) % 2:
                             raise VoiceError("OpenAI returned no playable audio")
                         return bytes(reply)

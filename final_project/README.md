@@ -1,6 +1,6 @@
 # AI desk assistant
 
-StackChan is the physical interface, a Raspberry Pi runs the backend, and OpenAI provides voice responses. Device messaging, display/touch, microphone/speaker playback, and encrypted Pi audio echo have passed on hardware. The next milestone is [the first OpenAI voice exchange](docs/openai-voice.md): implementation and offline checks are complete; live cloud and 24 kHz speaker playback still need testing. Camera, MCP tools, sensors, and lamp control are subsequent milestones.
+StackChan is the physical interface, a Raspberry Pi runs the backend, and OpenAI provides voice responses. Device messaging, display/touch, microphone/speaker playback, encrypted Pi audio echo, and repeated cloud voice exchanges have passed on hardware. [MCP timers and robot alarms](docs/timers.md) are now implemented for the next physical test. Camera, presence sensors, and lamp control are subsequent milestones.
 
 ## 1. Prepare the Pi
 
@@ -24,7 +24,7 @@ sudo apt install -y python3-venv python3-pip
 Copy this project directory from your laptop to the Pi. Run the following **on the laptop from this project's directory**, substituting your Pi username:
 
 ```sh
-rsync -av --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.env' --exclude='.openai*' --exclude='.device-token' --exclude='.tls/' --exclude='firmware/' ./ YOUR_USERNAME@desk-assistant.local:~/desk-assistant/
+rsync -av --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.env' --exclude='.openai*' --exclude='.device-token' --exclude='.tls/' --exclude='.state/' --exclude='firmware/' ./ YOUR_USERNAME@desk-assistant.local:~/desk-assistant/
 ```
 
 Do not copy the laptop's virtual environment to the Pi; create a fresh one there.

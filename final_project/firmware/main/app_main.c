@@ -12,6 +12,7 @@
 #include "device_link.h"
 #include "desk_audio.h"
 #include "desk_tls.h"
+#include "alarm_link.h"
 
 static const char *TAG = "desk_assistant";
 
@@ -41,6 +42,11 @@ void app_main(void)
     }
 #endif
     desk_network_start();
+#if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
+    if (audio_error == ESP_OK) {
+        ESP_ERROR_CHECK(desk_alarm_start());
+    }
+#endif
 #if CONFIG_DESK_DEVICE_LINK_ENABLE && !CONFIG_DESK_AUDIO_TEST_ENABLE
     esp_err_t link_error = desk_link_start();
     if (link_error != ESP_OK) {

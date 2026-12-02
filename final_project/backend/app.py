@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import secrets
+from pathlib import Path
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
@@ -13,6 +14,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend.audio import audio_router
+from backend.timers import TimerStore, timer_router
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -58,8 +60,10 @@ class Device:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-def create_app(token: str | None = None, *, voice_provider=None) -> FastAPI:
+def create_app(token: str | None = None, *, voice_provider=None, timer_store=None) -> FastAPI:
     devices: dict[str, Device] = {}
+    timers = timer_store or TimerStore(os.environ.get("DESK_TIMER_DB",
+        str(Path(__file__).resolve().parents[1] / ".state/timers.sqlite3")))
     configured_token = token
 
     @asynccontextmanager
@@ -81,7 +85,8 @@ def create_app(token: str | None = None, *, voice_provider=None) -> FastAPI:
         if not authorized(authorization):
             raise HTTPException(401, "Invalid device token")
 
-    app.include_router(audio_router(require_token, voice_provider))
+    app.include_router(audio_router(require_token, voice_provider, timers))
+    app.include_router(timer_router(require_token, timers))
 
     async def send_face(device, state):
         # Only one write at a time, including commands sent by HTTP requests.

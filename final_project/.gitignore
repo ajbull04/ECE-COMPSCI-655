@@ -4,6 +4,7 @@
 .openai.tmp
 .device-token
 .tls/
+.state/
 firmware/main/pi-server-cert.pem
 __pycache__/
 .pytest_cache/

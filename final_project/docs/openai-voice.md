@@ -12,7 +12,7 @@ StackChan plays 256-sample chunks directly to its speaker rather than allocating
 a complete reply buffer. This is not live full-duplex conversation: playback
 starts after the cloud reply finishes. The microphone is closed during playback.
 
-Each press opens a new cloud session, with no conversation memory or tools yet.
+Each press opens a new cloud session, with no conversation memory. The voice-only milestone has passed on hardware. The updated backend now adds [MCP timer tools and robot alarm delivery](timers.md).
 Only deliberate push-to-talk clips are sent. Clips and transcripts are not saved
 by our application or included in its logs; OpenAI's API data policies still apply
 to cloud processing. Tell anyone trying the demo that the voice is AI-generated.
@@ -33,13 +33,12 @@ Exit the ESP-IDF serial monitor with **Control+]** if it is open. On your Mac:
 rsync -av \
   --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' \
   --exclude='.env' --exclude='.openai*' --exclude='.device-token' \
-  --exclude='.tls/' --exclude='firmware/' \
+  --exclude='.tls/' --exclude='.state/' --exclude='firmware/' \
   /Users/ajbull/ECE655/ECE-COMPSCI-655/final_project/ \
   ajbull@172.28.103.33:~/desk-assistant/
 ```
 
-There are no new dependencies beyond the existing requirements. Installing them
-again is safe if the Pi's environment needs updating.
+Install the current requirements when syncing: the timer extension adds the MCP SDK.
 
 ## 3. Configure the key on the Pi and start the backend
 
@@ -124,16 +123,15 @@ recording correctly after 24 kHz playback.
   Pi connection from the cloud connection. Never disable certificate checking.
 - To return to the working echo, pair with `--tls --audio-echo` instead of
   `--tls --assistant`, then rebuild and flash.
-- Local alarm scheduling, MCP tools, light servo, presence, camera, longer
+- Light servo, presence, camera, longer
   recordings, conversation memory, and interruption are subsequent milestones.
 
 ## Validation status
 
-Offline tests cover the Realtime event sequence and audio conversion, failed and
+Repeated live voice exchanges have now passed on hardware. Offline tests cover the Realtime event sequence and audio conversion, failed and
 oversized replies, missing credentials, authenticated HTTPS routing, variable
 reply sizes, and concurrent requests. ESP-IDF AI-mode firmware builds with dummy
-credentials. These checks make no cloud calls and do not establish live account
-access or physical playback at 24 kHz; verify both using the steps above.
+credentials. These automated checks make no cloud calls. Physical timer delivery remains to be tested using the timer guide.
 
 References: [Realtime WebSockets](https://developers.openai.com/api/docs/guides/realtime-websocket),
 [manual push-to-talk events](https://developers.openai.com/api/docs/guides/realtime-conversations),
