@@ -70,6 +70,78 @@ menu "Desk assistant"
         depends on DESK_AUDIO_ASSISTANT_ENABLE
         default "https://172.28.103.33:8443/alarms"
 
+    config DESK_PI_ACTUATORS_URL
+        string "Pi HTTPS actuators base URL (no trailing slash)"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default "https://172.28.103.33:8443/actuators"
+
+    config DESK_CAMERA_ENABLE
+        bool "Enable on-request GC0308 snapshots (requires PSRAM)"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default n
+
+    config DESK_HEAD_ENABLE
+        bool "Enable bounded built-in head servo movement with feedback"
+        depends on DESK_CAMERA_ENABLE
+        default n
+
+    config DESK_CAMERA_MIRROR
+        int "Camera horizontal mirror (0 or 1)"
+        depends on DESK_CAMERA_ENABLE
+        range 0 1
+        default 0
+
+    config DESK_CAMERA_FLIP
+        int "Camera vertical flip (0 or 1)"
+        depends on DESK_CAMERA_ENABLE
+        range 0 1
+        default 0
+
+    config DESK_PI_CAMERA_URL
+        string "Pi HTTPS camera base URL"
+        depends on DESK_CAMERA_ENABLE
+        default "https://172.28.103.33:8443/camera"
+
+    config DESK_LAMP_SERVO_ENABLE
+        bool "Enable external Servo Kit 180 PWM on PORT.B GPIO9"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default n
+
+    config DESK_LAMP_CALIBRATED
+        bool "External lamp switch positions have been physically calibrated"
+        depends on DESK_LAMP_SERVO_ENABLE
+        default n
+
+    config DESK_LAMP_MIN_ANGLE
+        int "External servo minimum allowed angle"
+        depends on DESK_LAMP_SERVO_ENABLE
+        range 0 179
+        default 60
+
+    config DESK_LAMP_MAX_ANGLE
+        int "External servo maximum allowed angle"
+        depends on DESK_LAMP_SERVO_ENABLE
+        range 1 180
+        default 120
+
+    config DESK_LAMP_REST_ANGLE
+        int "External servo neutral/released position"
+        depends on DESK_LAMP_SERVO_ENABLE
+        range 0 180
+        default 90
+
+    config DESK_LAMP_ON_ANGLE
+        int "External servo lamp ON press position"
+        depends on DESK_LAMP_SERVO_ENABLE
+        range 0 180
+        default 80
+
+    config DESK_LAMP_OFF_ANGLE
+        int "External servo lamp OFF press position"
+        depends on DESK_LAMP_SERVO_ENABLE
+        range 0 180
+        default 100
+
     config DESK_AUDIO_MIC_CHANNEL
         int "Local test microphone channel (0=left, 1=right)"
         depends on DESK_AUDIO_TEST_ENABLE

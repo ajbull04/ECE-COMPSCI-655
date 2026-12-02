@@ -72,7 +72,7 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
     model = os.environ.get("DESK_OPENAI_MODEL", "gpt-realtime-2.1-mini")
     url = "wss://api.openai.com/v1/realtime?" + urlencode({"model": model})
     try:
-        async with asyncio.timeout(75):
+        async with asyncio.timeout(150):
             async with connector(url, additional_headers={"Authorization": f"Bearer {key}"},
                                  open_timeout=15, max_size=2**22, max_queue=8) as socket:
                 async def send(event):
@@ -96,7 +96,13 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
                         "a timer action after the tool returns ok=true. If duration is missing or "
                         "unclear, ask the user; never invent it. Convert durations to whole seconds. "
                         "cancel_timers cancels ALL timers; clarify requests to cancel just one. "
-                        "You cannot change lights or see the room yet; never claim those actions. "
+                        "For a desk lamp request, use set_desk_light only if advertised. Wait for ok=true "
+                        "before confirming that you pressed its switch. Servo motion does not verify "
+                        "lamp power; never claim a sensor verified the light. Use look_at_scene for a fresh "
+                        "camera view, move_camera for requested head turns, and find_person only when "
+                        "asked to find the user or a person. Report tool observations, not invented vision. "
+                        "Finding one visible person does not identify the user; report ambiguity if multiple "
+                        "people are visible. Search is one limited pass, not continuous tracking. "
                         "If the recording is unclear, ask the user to repeat it."
                     ),
                     "audio": {
@@ -137,12 +143,12 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
                             if all(item.get("call_id") in handled_calls for item in calls):
                                 continue  # Duplicate completion event; don't execute again.
                             if not tools or used_tool_round:
-                                raise VoiceError("Unexpected additional timer tool call")
+                                raise VoiceError("Unexpected additional device tool call")
                             for item in calls:
                                 call_id = item.get("call_id")
                                 if not isinstance(call_id, str) or not 1 <= len(call_id) <= 128:
-                                    raise VoiceError("Timer tool call has no valid ID")
-                                result = {"ok": False, "error": "Only one timer tool call is supported per request"}
+                                    raise VoiceError("Device tool call has no valid ID")
+                                result = {"ok": False, "error": "Only one device tool call is supported per request"}
                                 if len(calls) == 1:
                                     try:
                                         arguments = json.loads(item.get("arguments", ""))

@@ -13,6 +13,8 @@
 #include "desk_audio.h"
 #include "desk_tls.h"
 #include "alarm_link.h"
+#include "lamp_servo.h"
+#include "head_motion.h"
 
 static const char *TAG = "desk_assistant";
 
@@ -27,7 +29,7 @@ void app_main(void)
     ESP_LOGI(TAG, "Wi-Fi station MAC: %02x:%02x:%02x:%02x:%02x:%02x",
              wifi_mac[0], wifi_mac[1], wifi_mac[2],
              wifi_mac[3], wifi_mac[4], wifi_mac[5]);
-    ESP_LOGI(TAG, "Bring-up: camera and motors are not initialized");
+    ESP_LOGI(TAG, "Native desk assistant: camera and head motion follow their configured modes");
 #if CONFIG_DESK_UI_ENABLE
     esp_err_t ui_error = desk_ui_start();
     if (ui_error != ESP_OK) {
@@ -43,6 +45,10 @@ void app_main(void)
 #endif
     desk_network_start();
 #if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
+    esp_err_t lamp_error = desk_lamp_start();
+    if (lamp_error != ESP_OK) ESP_LOGE(TAG, "Lamp servo initialization failed: %s", esp_err_to_name(lamp_error));
+    esp_err_t head_error = desk_head_start();
+    if (head_error != ESP_OK) ESP_LOGE(TAG, "Head unavailable: %s", esp_err_to_name(head_error));
     if (audio_error == ESP_OK) {
         ESP_ERROR_CHECK(desk_alarm_start());
     }

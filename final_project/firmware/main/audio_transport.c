@@ -117,7 +117,7 @@ esp_err_t desk_audio_assistant(const int16_t *pcm, size_t samples,
     const esp_http_client_config_t config = {
         .url = CONFIG_DESK_PI_AUDIO_ASSISTANT_URL,
         .method = HTTP_METHOD_POST, .cert_pem = desk_tls_certificate(),
-        .timeout_ms = 90000, .disable_auto_redirect = true,
+        .timeout_ms = 170000, .disable_auto_redirect = true,
         .buffer_size = 2048, .buffer_size_tx = 2048,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);

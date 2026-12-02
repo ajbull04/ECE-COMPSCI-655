@@ -109,7 +109,7 @@ confirmation, then wait for the robot's alarm. The Pi should log:
 
 ```text
 TIMER SET: id=... duration=30 seconds
-MCP TIMER TOOL: set_timer ok=True
+MCP TOOL: set_timer ok=True
 AI VOICE COMPLETE: ...
 ALARM ACKNOWLEDGED: id=...
 ```

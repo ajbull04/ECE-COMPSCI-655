@@ -14,6 +14,8 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend.audio import audio_router
+from backend.camera import Camera, camera_router
+from backend.actuators import Actuators, actuator_router
 from backend.timers import TimerStore, timer_router
 
 logger = logging.getLogger("uvicorn.error")
@@ -60,10 +62,12 @@ class Device:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-def create_app(token: str | None = None, *, voice_provider=None, timer_store=None) -> FastAPI:
+def create_app(token: str | None = None, *, voice_provider=None, timer_store=None, actuators=None, camera=None) -> FastAPI:
     devices: dict[str, Device] = {}
     timers = timer_store or TimerStore(os.environ.get("DESK_TIMER_DB",
         str(Path(__file__).resolve().parents[1] / ".state/timers.sqlite3")))
+    actuator_service = actuators or Actuators()
+    camera_service = camera or Camera(actuator_service)
     configured_token = token
 
     @asynccontextmanager
@@ -85,8 +89,10 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
         if not authorized(authorization):
             raise HTTPException(401, "Invalid device token")
 
-    app.include_router(audio_router(require_token, voice_provider, timers))
+    app.include_router(audio_router(require_token, voice_provider, timers, actuator_service, camera_service))
     app.include_router(timer_router(require_token, timers))
+    app.include_router(actuator_router(require_token, actuator_service))
+    app.include_router(camera_router(require_token, camera_service))
 
     async def send_face(device, state):
         # Only one write at a time, including commands sent by HTTP requests.

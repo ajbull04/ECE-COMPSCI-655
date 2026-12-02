@@ -123,8 +123,7 @@ recording correctly after 24 kHz playback.
   Pi connection from the cloud connection. Never disable certificate checking.
 - To return to the working echo, pair with `--tls --audio-echo` instead of
   `--tls --assistant`, then rebuild and flash.
-- Light servo, presence, camera, longer
-  recordings, conversation memory, and interruption are subsequent milestones.
+- [Lamp servo](light-servo.md) and [camera/search](camera-search.md) now have separate staged test guides. Presence sensing, longer recordings, conversation memory, and interruption remain later milestones.
 
 ## Validation status
 

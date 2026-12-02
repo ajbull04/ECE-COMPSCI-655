@@ -2,7 +2,7 @@ set(sources "app_main.c" "network.c" "desk_ui.c" "desk_tls.c")
 set(dependencies esp_system esp_hw_support esp_wifi esp_event
                  esp_netif esp_http_client nvs_flash json
                  esp_driver_i2c esp_driver_spi esp_lcd esp_lcd_ili9341 esp_websocket_client
-                 esp_codec_dev esp_driver_i2s)
+                 esp_codec_dev esp_driver_i2s esp_driver_ledc esp_driver_uart esp32-camera esp_psram)
 if(CONFIG_DESK_DEVICE_LINK_ENABLE AND NOT CONFIG_DESK_AUDIO_TEST_ENABLE)
     list(APPEND sources "device_link.c")
 endif()
@@ -13,7 +13,7 @@ if(CONFIG_DESK_AUDIO_ECHO_ENABLE OR CONFIG_DESK_AUDIO_ASSISTANT_ENABLE)
     list(APPEND sources "audio_transport.c")
 endif()
 if(CONFIG_DESK_AUDIO_ASSISTANT_ENABLE)
-    list(APPEND sources "alarm_link.c")
+    list(APPEND sources "alarm_link.c" "lamp_servo.c" "desk_camera.c" "head_motion.c")
 endif()
 idf_component_register(SRCS ${sources} INCLUDE_DIRS "." PRIV_REQUIRES ${dependencies})
 if(CONFIG_DESK_TLS_ENABLE)

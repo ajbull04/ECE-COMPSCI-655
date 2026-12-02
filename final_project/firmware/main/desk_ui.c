@@ -288,6 +288,21 @@ i2c_master_bus_handle_t desk_ui_i2c_bus(void)
     return s_bus;
 }
 
+esp_err_t desk_ui_prepare_camera(void)
+{
+    if (!s_bus || !s_power || !s_expander) return ESP_ERR_INVALID_STATE;
+    // Official CoreS3: ALDO3=3.3V; camera reset=AW9523 P1.0.
+    ESP_RETURN_ON_ERROR(write_reg(s_power, 0x94, 28), TAG, "Camera supply voltage failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_power, 0x90, 0, 0x04), TAG, "Camera supply enable failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x13, 0, 0x01), TAG, "Camera GPIO mode failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x03, 0x01, 0), TAG, "Camera reset low failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x05, 0x01, 0), TAG, "Camera output mode failed");
+    vTaskDelay(pdMS_TO_TICKS(20));
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x03, 0, 0x01), TAG, "Camera reset release failed");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return ESP_OK;
+}
+
 esp_err_t desk_ui_prepare_audio(void)
 {
     ESP_RETURN_ON_FALSE(s_bus && s_ready, ESP_ERR_INVALID_STATE, TAG, "Head UI/bus must initialize before audio");

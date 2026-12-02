@@ -1,6 +1,6 @@
 # AI desk assistant
 
-StackChan is the physical interface, a Raspberry Pi runs the backend, and OpenAI provides voice responses. Device messaging, display/touch, microphone/speaker playback, encrypted Pi audio echo, and repeated cloud voice exchanges have passed on hardware. [MCP timers and robot alarms](docs/timers.md) are now implemented for the next physical test. Camera, presence sensors, and lamp control are subsequent milestones.
+StackChan is the physical interface, a Raspberry Pi runs the backend, and OpenAI provides voice responses. Device messaging, display/touch, microphone/speaker playback, encrypted Pi audio echo, and repeated cloud voice exchanges have passed on hardware. [MCP timer alarms](docs/timers.md) have also passed a physical test. [Desk-light servo movement](docs/light-servo.md) has passed its unloaded test; switch calibration is postponed. [Camera input and requested person search](docs/camera-search.md) are implemented and build, ready for staged physical testing. Presence sensing remains a later milestone.
 
 ## 1. Prepare the Pi
 
