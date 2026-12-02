@@ -1,0 +1,24 @@
+menu "Desk assistant"
+
+    config DESK_WIFI_SSID
+        string "Wi-Fi network name (SSID)"
+        default ""
+        help
+            Enter the exact 2.4 GHz Wi-Fi network name. Leave empty to run
+            the boot test without networking. Enterprise Wi-Fi is not implemented.
+
+    config DESK_WIFI_PASSWORD
+        string "Wi-Fi password (empty for open networks)"
+        default ""
+        help
+            Supports open or WPA2-personal networks. Stored in the local
+            sdkconfig and firmware image; do not commit them with credentials.
+
+    config DESK_PI_HEALTH_URL
+        string "Raspberry Pi health URL"
+        default "http://172.28.103.33:8000/health"
+        help
+            First connectivity test only. This sends no device token, audio,
+            images, or control commands. Change the address if the Pi's IP changes.
+
+endmenu

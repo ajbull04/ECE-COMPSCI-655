@@ -1,0 +1,4 @@
+dependencies:
+  espressif/usb_host_uvc:
+    version: "~2.5.1"
+    public: true

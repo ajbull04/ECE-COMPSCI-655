@@ -1,4 +1,5 @@
 #include "esp_check.h"
+#include "ping.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -28,6 +29,9 @@ static void cmd_ping_on_ping_success(esp_ping_handle_t hdl, void *args) {
          " time=%" PRIu32 " ms\n",
          recv_len, ipaddr_ntoa((ip_addr_t *)&target_addr), seqno, ttl,
          elapsed_time);
+  char target_ip[48];
+  ipaddr_ntoa_r(&target_addr, target_ip, sizeof(target_ip));
+  display_ping_result(target_ip, elapsed_time, true);
 }
 
 static void cmd_ping_on_ping_timeout(esp_ping_handle_t hdl, void *args) {
@@ -38,6 +42,9 @@ static void cmd_ping_on_ping_timeout(esp_ping_handle_t hdl, void *args) {
                        sizeof(target_addr));
   printf("From %s icmp_seq=%d timeout\n",
          ipaddr_ntoa((ip_addr_t *)&target_addr), seqno);
+  char target_ip[48];
+  ipaddr_ntoa_r(&target_addr, target_ip, sizeof(target_ip));
+  display_ping_result(target_ip, 0, false);
 }
 
 static void cmd_ping_on_ping_end(esp_ping_handle_t hdl, void *args) {
@@ -91,7 +98,8 @@ esp_err_t initialize_ping(uint32_t interval_ms, uint32_t task_prio,
     memset(&target_addr, 0, sizeof(target_addr));
     struct addrinfo hint;
     memset(&hint, 0, sizeof(hint));
-    struct addrinfo *res = NULL;
+    hint.ai_family = AF_INET;
+  struct addrinfo *res = NULL;
     int err = getaddrinfo(target_host, NULL, &hint, &res);
     ESP_LOGI(TAG, "Get error info %d", err);
 
@@ -146,6 +154,7 @@ int do_ping_cmd(char *target_host, uint32_t interval_ms) {
   memset(&target_addr, 0, sizeof(target_addr));
   struct addrinfo hint;
   memset(&hint, 0, sizeof(hint));
+  hint.ai_family = AF_INET;
   struct addrinfo *res = NULL;
 
   int err = getaddrinfo(target_host, NULL, &hint, &res);

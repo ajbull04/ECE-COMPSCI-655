@@ -12,6 +12,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <stdio.h>
+#include <stdatomic.h>
 
 static const char *TAG = "lab3_task1";
 
@@ -19,6 +20,8 @@ static const char *TAG = "lab3_task1";
 #include "esp32s3_box_lcd_config.h"
 
 static lv_disp_t *disp;
+static atomic_bool read_requested = false;
+#define BUTTON_DEBOUNCE_US 200000
 
 // GUI setup function
 static lv_disp_t *gui_setup(void) {
@@ -92,8 +95,76 @@ static lv_disp_t *gui_setup(void) {
   return disp;
 }
 
-void app_main(void) {
-  disp = gui_setup();
+static esp_err_t read_temperature(float *temperature_f, float *humidity) {
+    struct dht11_reading data = DHT11_read();
+    
 
-  DHT11_init(DIGITAL_TEMP_PIN);
+    *temperature_f =  data.temperature * 9.0f / 5.0f + 32.0f;
+    *humidity = data.humidity;
+    ESP_LOGI(TAG, "Read temperature: %.1f F", (double)*temperature_f);
+    return ESP_OK;
+}
+
+// Clear the previous screen and replace it with a single centered message.
+static void display_message(lv_disp_t *disp, const char *text) {
+    lvgl_port_lock(0);
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_clean(scr);
+    lv_obj_t *label = lv_label_create(scr);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+    lv_obj_center(label);
+    lvgl_port_unlock();
+}
+
+// Request a reading; the main loop performs the ADC and LCD operations.
+static void IRAM_ATTR button_isr_handler(void *arg) {
+    static int64_t last_press_us = -BUTTON_DEBOUNCE_US;
+    int64_t now = esp_timer_get_time();
+    if (now - last_press_us < BUTTON_DEBOUNCE_US) {
+        return;
+    }
+    last_press_us = now;
+
+    atomic_store(&read_requested, true);
+}
+
+// uint8_t calculated_checksum = (byte0 + byte1 + byte2 + byte3) & 0xFF;
+
+// if (calculated_checksum == byte4) {
+//     // Data is valid
+// }
+
+void app_main(void) {
+    lv_disp_t * disp = gui_setup();
+    display_message(disp, "Press button to read temperature");
+
+    gpio_config_t button_config = {
+        .pin_bit_mask = 1ULL << BUTTON_PIN0,
+        .mode = GPIO_MODE_INPUT,
+        .intr_type = GPIO_INTR_ANYEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&button_config));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BUTTON_PIN0, button_isr_handler, disp));
+
+    DHT11_init(DIGITAL_TEMP_PIN);
+
+    while (true) {
+
+        if (atomic_exchange(&read_requested, false)) {
+            float temperature_f;
+            float humidity;
+            esp_err_t err = read_temperature(&temperature_f, &humidity);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Read failed: %s", esp_err_to_name(err));
+                display_message(disp, "Read Failed. Press to retry.");
+            } else {
+                char text[64];
+                snprintf(text, sizeof(text), "Temp: %.1f °F RH: %.1f %%", (double)temperature_f, (double) humidity);
+                display_message(disp, text);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }

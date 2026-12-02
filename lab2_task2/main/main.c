@@ -6,6 +6,7 @@
 #include "esp_log.h"           // Logging utilities
 #include "esp_lvgl_port.h"     // ESP LVGL port component
 #include "lvgl.h"              // LVGL graphics library
+#include "pin_config.h"
 
 // Tag for ESP-IDF logging
 static const char *TAG = "lab2_task2";
@@ -59,6 +60,7 @@ static lv_disp_t *gui_setup(void) {
   };
   ESP_ERROR_CHECK(
       esp_lcd_new_panel_ili9341(io_handle, &panel_config, &panel_handle));
+
   ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle)); // Reset the panel
   ESP_ERROR_CHECK(esp_lcd_panel_init(panel_handle));  // Initialize the panel
   ESP_ERROR_CHECK(
@@ -95,6 +97,22 @@ static lv_disp_t *gui_setup(void) {
 // Main application entry point
 void app_main(void) {
 
-  // Initialize GUI and get display handle
-  lv_disp_t *disp = gui_setup();
+    // Initialize GUI and get display handle
+    lv_disp_t *disp = gui_setup();
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_clean(scr);
+    lv_obj_t *label = lv_label_create(scr);
+    lv_label_set_text(label, "ajb203");
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_10, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 100);
+
+    lv_obj_t *label1 = lv_label_create(scr);
+    lv_label_set_text(label1, "ajb203");
+    lv_obj_set_style_text_font(label1, &lv_font_montserrat_14, 0);
+    lv_obj_align(label1, LV_ALIGN_TOP_MID, 0, 120);
+
+    lv_obj_t *label2 = lv_label_create(scr);
+    lv_label_set_text(label2, "ajb203");
+    lv_obj_set_style_text_font(label2, &lv_font_montserrat_16, 0);
+    lv_obj_align(label2, LV_ALIGN_TOP_MID, 0, 140);
 }

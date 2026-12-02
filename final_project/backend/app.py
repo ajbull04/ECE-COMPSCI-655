@@ -1,0 +1,178 @@
+"""First milestone: authenticated device events and acknowledged face commands."""
+
+import asyncio
+import json
+import os
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class Message(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Hello(Message):
+    type: Literal["hello"]
+    protocol: Literal[1]
+    device_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+class Event(Message):
+    type: Literal["event"]
+    name: Literal["ptt_pressed", "ptt_released", "heartbeat"]
+
+
+class Ack(Message):
+    type: Literal["ack"]
+    command_id: str
+    status: Literal["ok", "error"]
+    detail: str = Field(default="", max_length=256)
+
+
+class FaceArgs(Message):
+    state: Literal["idle", "listening", "thinking", "speaking", "error"]
+
+
+class FaceRequest(Message):
+    name: Literal["set_face"]
+    args: FaceArgs
+
+
+@dataclass
+class Device:
+    socket: WebSocket
+    reported_face: str | None = None
+    last_event: str | None = None
+    last_result: dict | None = None
+    pending: dict = field(default_factory=dict)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def create_app(token: str | None = None) -> FastAPI:
+    devices: dict[str, Device] = {}
+    configured_token = token
+
+    @asynccontextmanager
+    async def lifespan(app):
+        nonlocal configured_token
+        configured_token = configured_token or os.environ.get("DESK_DEVICE_TOKEN")
+        if not configured_token or len(configured_token) < 24:
+            raise RuntimeError("Set DESK_DEVICE_TOKEN to a random value of at least 24 characters.")
+        yield
+        devices.clear()
+
+    app = FastAPI(title="Desk Assistant", version="0.1.0", lifespan=lifespan)
+
+    def authorized(value):
+        expected = f"Bearer {configured_token}"
+        return bool(configured_token) and secrets.compare_digest((value or "").encode(), expected.encode())
+
+    async def require_token(authorization: str | None = Header(default=None)):
+        if not authorized(authorization):
+            raise HTTPException(401, "Invalid device token")
+
+    async def send_face(device, state):
+        # Only one write at a time, including commands sent by HTTP requests.
+        async with device.send_lock:
+            if len(device.pending) >= 32:
+                raise HTTPException(409, "Too many commands awaiting acknowledgment; reconnect device")
+            command = {
+                "type": "command", "command_id": str(uuid4()),
+                "name": "set_face", "args": {"state": state},
+            }
+            device.pending[command["command_id"]] = command
+            try:
+                await device.socket.send_json(command)
+            except Exception:
+                device.pending.pop(command["command_id"], None)
+                raise
+            return command
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "protocol": 1}
+
+    @app.get("/devices", dependencies=[Depends(require_token)])
+    async def list_devices():
+        return {key: {
+            "connected": True,
+            "reported_face": value.reported_face,
+            "last_event": value.last_event,
+            "pending_commands": len(value.pending),
+            "last_result": value.last_result,
+        } for key, value in devices.items()}
+
+    @app.post("/devices/{device_id}/commands", status_code=202,
+              dependencies=[Depends(require_token)])
+    async def command(device_id: str, request: FaceRequest):
+        device = devices.get(device_id)
+        if device is None:
+            raise HTTPException(404, "Device not connected")
+        try:
+            sent = await send_face(device, request.args.state)
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            raise HTTPException(503, "Device disconnected")
+        return {"status": "sent", "command_id": sent["command_id"]}
+
+    @app.websocket("/device")
+    async def device_socket(socket: WebSocket):
+        if not authorized(socket.headers.get("authorization")):
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        device = None
+        device_id = None
+        try:
+            hello = Hello.model_validate(await asyncio.wait_for(socket.receive_json(), timeout=10))
+            device_id = hello.device_id
+            # Reject duplicate sessions rather than letting two sockets control one identity.
+            if device_id in devices:
+                await socket.close(code=1008, reason="Device ID already connected")
+                return
+            device = Device(socket=socket)
+            devices[device_id] = device
+            await socket.send_json({"type": "hello_ack", "protocol": 1, "device_id": device_id})
+            while True:
+                raw = await asyncio.wait_for(socket.receive_json(), timeout=60)
+                if not isinstance(raw, dict):
+                    raise ValueError("Messages must be JSON objects")
+                if raw.get("type") == "event":
+                    event = Event.model_validate(raw)
+                    device.last_event = event.name
+                    if event.name == "heartbeat":
+                        async with device.send_lock:
+                            await socket.send_json({"type": "heartbeat_ack"})
+                    else:
+                        await send_face(device, "listening" if event.name == "ptt_pressed" else "idle")
+                elif raw.get("type") == "ack":
+                    ack = Ack.model_validate(raw)
+                    original = device.pending.pop(ack.command_id, None)
+                    if original is None:
+                        raise ValueError("Unknown command acknowledgment")
+                    device.last_result = ack.model_dump()
+                    if ack.status == "ok":
+                        device.reported_face = original["args"]["state"]
+                else:
+                    raise ValueError("Unknown message type")
+        except WebSocketDisconnect:
+            pass
+        except (ValidationError, ValueError, json.JSONDecodeError):
+            await socket.close(code=1008, reason="Invalid protocol message")
+        except asyncio.TimeoutError:
+            await socket.close(code=1008, reason="Device timed out")
+        except HTTPException:
+            await socket.close(code=1008, reason="Command queue full")
+        finally:
+            if device is not None and devices.get(device_id) is device:
+                del devices[device_id]
+
+    return app
+
+
+app = create_app()

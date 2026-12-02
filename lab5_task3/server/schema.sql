@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS TEMP (
+    timestamp TIMESTAMP DEFAULT NOW(),
+    temp FLOAT NOT NULL,
+    humidity FLOAT NOT NULL
+);

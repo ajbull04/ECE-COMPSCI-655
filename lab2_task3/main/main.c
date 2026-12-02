@@ -11,11 +11,17 @@
 #include "freertos/task.h"
 #include "lvgl.h" // LVGL graphics library
 #include "pin_config.h"
-#include <driver/adc.h> // ADC driver
+#include "esp_adc/adc_oneshot.h"// ADC driver
 #include <stdio.h>
+#include <stdatomic.h>
 
 static const char *TAG = "lab2_task3";
-static lv_disp_t *disp;
+static adc_oneshot_unit_handle_t adc2_handle;
+static atomic_bool read_requested = false;
+
+#define BUTTON_DEBOUNCE_US 200000
+#define ADC_MAX_RAW 4095.0f
+#define ADC_MAX_MV 3600.0f // Lab 2's specified approximation, not calibration.
 
 // Board-specific pin and display configuration
 #include "esp32s3_box_lcd_config.h"
@@ -78,7 +84,7 @@ static lv_disp_t *gui_setup(void) {
   // LVGL initialization using port component
   ESP_LOGI(TAG, "Initialize LVGL library");
   const lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-  lvgl_port_init(&lvgl_cfg);
+  ESP_ERROR_CHECK(lvgl_port_init(&lvgl_cfg));
 
   const lvgl_port_display_cfg_t disp_cfg = {
       .io_handle = io_handle,
@@ -96,16 +102,101 @@ static lv_disp_t *gui_setup(void) {
       }};
   lv_disp_t *disp = lvgl_port_add_disp(&disp_cfg);
 
+  ESP_ERROR_CHECK(disp != NULL ? ESP_OK : ESP_ERR_NO_MEM);
   return disp;
 }
 
-// Function to read temperature from TMP36 sensor
-static float read_temperature() { return 0.0; }
+// Use the lab example: ADC1 channel 0 is GPIO 1 on ESP32-S3.
+static void temperature_adc_init(void) {
 
-// ISR handler - only updates LCD display with current sensor reading
-static void IRAM_ATTR button_isr_handler(void *arg) {}
+    // 1. Initialize the ADC Unit Handle
+    adc_oneshot_unit_init_cfg_t init_config = {
+        .unit_id = ADC_UNIT_2,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config, &adc2_handle));
+
+    // 2. Configure the Channel (attached to the handle)
+    adc_oneshot_chan_cfg_t config = {
+        .bitwidth = ADC_BITWIDTH_12,
+        .atten = ADC_ATTEN_DB_12,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc2_handle, ADC_CHANNEL_1, &config));
+
+    // // 3. Read using the handle
+    // int raw;
+    // adc_oneshot_read(adc1_handle, ADC_CHANNEL_0, &raw);
+    // printf("New Raw: %d\n", raw);
+}
+
+static esp_err_t read_temperature(float *temperature_f) {
+    int raw;
+    esp_err_t err = adc_oneshot_read(adc2_handle, ADC_CHANNEL_1, &raw);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    float millivolts = raw * ADC_MAX_MV / ADC_MAX_RAW;
+    float temperature_c = (millivolts - 500.0f) / 10.0f;
+    *temperature_f = temperature_c * 9.0f / 5.0f + 32.0f;
+    ESP_LOGI(TAG, "Raw: %d, voltage: %.1f mV, temperature: %.1f F",
+             raw, (double)millivolts, (double)*temperature_f);
+    return ESP_OK;
+}
+
+// Clear the previous screen and replace it with a single centered message.
+static void display_message(lv_disp_t *disp, const char *text) {
+    lvgl_port_lock(0);
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_clean(scr);
+    lv_obj_t *label = lv_label_create(scr);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+    lv_obj_center(label);
+    lvgl_port_unlock();
+}
+
+// Request a reading; the main loop performs the ADC and LCD operations.
+static void IRAM_ATTR button_isr_handler(void *arg) {
+    static int64_t last_press_us = -BUTTON_DEBOUNCE_US;
+    int64_t now = esp_timer_get_time();
+    if (now - last_press_us < BUTTON_DEBOUNCE_US) {
+        return;
+    }
+    last_press_us = now;
+
+    atomic_store(&read_requested, true);
+}
 
 void app_main(void) {
-  // Initialize GUI and get display handle
-  disp = gui_setup();
+    temperature_adc_init();
+    lv_disp_t *disp = gui_setup();
+    display_message(disp, "Press button to read temperature");
+
+    gpio_config_t button_config = {
+        .pin_bit_mask = 1ULL << BUTTON_PIN0,
+        .mode = GPIO_MODE_INPUT,
+        .intr_type = GPIO_INTR_ANYEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&button_config));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(
+        BUTTON_PIN0, button_isr_handler, disp));
+
+    while (true) {
+
+        if (atomic_exchange(&read_requested, false)) {
+            float temperature_f;
+            esp_err_t err = read_temperature(&temperature_f);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "ADC read failed: %s", esp_err_to_name(err));
+                display_message(disp, "ADC read failed. Press to retry.");
+            } else {
+                char text[64];
+                snprintf(text, sizeof(text), "Temp: %.1f °F", (double)temperature_f);
+                display_message(disp, text);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
 }

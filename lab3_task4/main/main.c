@@ -11,7 +11,7 @@
 #include "lvgl.h"
 #include "pin_config.h"
 #include <stdio.h>
-
+#include <stdatomic.h>
 // MPU6050
 #include "mpu6050.h"
 #include "unity.h"
@@ -23,6 +23,21 @@ static const char *TAG = "lab3_task4";
 
 #define I2C_MASTER_NUM I2C_NUM_0  /*!< I2C port number for master dev */
 #define I2C_MASTER_FREQ_HZ 400000 /*!< I2C master clock frequency */
+#define MPU6050_I2C_SDA 13
+#define MPU6050_I2C_SCL 42
+static atomic_bool read_requested = false;
+#define WINDOW_SIZE 10
+#define SAMPLE_PERIOD_US 100000
+static esp_timer_handle_t sample_timer;
+
+typedef struct {
+    mpu6050_acce_value_t acceleration;
+    mpu6050_gyro_value_t rotation;
+} imu_reading_t;
+
+static imu_reading_t readings[WINDOW_SIZE];
+static unsigned next_reading;
+static unsigned reading_count;
 
 static mpu6050_handle_t mpu6050_dev = NULL;
 static lv_disp_t *disp;
@@ -30,9 +45,9 @@ static lv_disp_t *disp;
 static void i2c_bus_init(void) {
   i2c_config_t conf;
   conf.mode = I2C_MODE_MASTER;
-  conf.sda_io_num = (gpio_num_t)MPU6050_SDA_PIN;
+  conf.sda_io_num = (gpio_num_t)MPU6050_I2C_SDA;
   conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-  conf.scl_io_num = (gpio_num_t)MPU6050_SCL_PIN;
+  conf.scl_io_num = (gpio_num_t)MPU6050_I2C_SCL;
   conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
   conf.master.clk_speed = I2C_MASTER_FREQ_HZ;
   conf.clk_flags = I2C_SCLK_SRC_FLAG_FOR_NOMAL;
@@ -47,9 +62,10 @@ static void i2c_bus_init(void) {
 // MPU6050 sensor setup function
 static void mpu6050_setup(void) {
   i2c_bus_init();
-  mpu6050_dev = mpu6050_create(0, 0x68u);
-  mpu6050_config(mpu6050_dev, ACCE_FS_4G, GYRO_FS_500DPS);
-  mpu6050_wake_up(mpu6050_dev);
+  mpu6050_dev = mpu6050_create(I2C_MASTER_NUM, 0x68u);
+  ESP_ERROR_CHECK(mpu6050_dev != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+  ESP_ERROR_CHECK(mpu6050_config(mpu6050_dev, ACCE_FS_4G, GYRO_FS_500DPS));
+  ESP_ERROR_CHECK(mpu6050_wake_up(mpu6050_dev));
   ESP_LOGI(TAG, "MPU6050 sensor initialized");
 }
 
@@ -125,10 +141,100 @@ static lv_disp_t *gui_setup(void) {
   return disp;
 }
 
+static esp_err_t read_mpu(mpu6050_acce_value_t  *acceleration, mpu6050_gyro_value_t  *rotation) {
+    mpu6050_acce_value_t acceleration_data;
+    mpu6050_gyro_value_t rotation_data;
+    esp_err_t err = mpu6050_get_gyro(mpu6050_dev, &rotation_data);
+    if (err != ESP_OK) return err;
+    err = mpu6050_get_acce(mpu6050_dev, &acceleration_data);
+    if (err != ESP_OK) return err;
+
+    *acceleration =  acceleration_data;
+    *rotation = rotation_data;
+    ESP_LOGI(TAG, "Read");
+    return ESP_OK;
+}
+
+// Clear the previous screen and replace it with a single centered message.
+static void display_message(lv_disp_t *disp, const char *text) {
+    lvgl_port_lock(0);
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_clean(scr);
+    lv_obj_t *label = lv_label_create(scr);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+    lv_obj_center(label);
+    lvgl_port_unlock();
+}
+
+// The timer requests a sample; the main loop performs I2C and LCD work.
+static void sample_timer_callback(void *arg) {
+    atomic_store(&read_requested, true);
+}
+
+static bool moving_average(mpu6050_acce_value_t *acceleration,
+                           mpu6050_gyro_value_t *rotation) {
+    // Replace the oldest reading, then wrap around after the tenth slot.
+    readings[next_reading].acceleration = *acceleration;
+    readings[next_reading].rotation = *rotation;
+    next_reading = (next_reading + 1) % WINDOW_SIZE;
+    if (reading_count < WINDOW_SIZE) reading_count++;
+    if (reading_count < WINDOW_SIZE) return false;
+
+    mpu6050_acce_value_t acc_sum = {0};
+    mpu6050_gyro_value_t gyro_sum = {0};
+    for (unsigned i = 0; i < WINDOW_SIZE; i++) {
+        acc_sum.acce_x += readings[i].acceleration.acce_x;
+        acc_sum.acce_y += readings[i].acceleration.acce_y;
+        acc_sum.acce_z += readings[i].acceleration.acce_z;
+        gyro_sum.gyro_x += readings[i].rotation.gyro_x;
+        gyro_sum.gyro_y += readings[i].rotation.gyro_y;
+        gyro_sum.gyro_z += readings[i].rotation.gyro_z;
+    }
+    acceleration->acce_x = acc_sum.acce_x / WINDOW_SIZE;
+    acceleration->acce_y = acc_sum.acce_y / WINDOW_SIZE;
+    acceleration->acce_z = acc_sum.acce_z / WINDOW_SIZE;
+    rotation->gyro_x = gyro_sum.gyro_x / WINDOW_SIZE;
+    rotation->gyro_y = gyro_sum.gyro_y / WINDOW_SIZE;
+    rotation->gyro_z = gyro_sum.gyro_z / WINDOW_SIZE;
+    return true;
+}
+
 void app_main(void) {
   // Initialize GUI and get display handle
   disp = gui_setup();
 
   // Initialize MPU6050 sensor
   mpu6050_setup();
+  display_message(disp, "Collecting 10 readings...");
+  esp_timer_create_args_t timer_args = {
+      .callback = sample_timer_callback,
+      .name = "imu_10hz",
+  };
+  ESP_ERROR_CHECK(esp_timer_create(&timer_args, &sample_timer));
+  ESP_ERROR_CHECK(esp_timer_start_periodic(sample_timer, SAMPLE_PERIOD_US));
+
+    while (true) {
+
+        if (atomic_exchange(&read_requested, false)) {
+            mpu6050_acce_value_t acceleration;
+            mpu6050_gyro_value_t rotation;
+            esp_err_t err = read_mpu(&acceleration, &rotation);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Read failed: %s", esp_err_to_name(err));
+                display_message(disp, "Read failed. Retrying...");
+            } else if (moving_average(&acceleration, &rotation)) {
+                char text[160];
+                snprintf(text, sizeof(text),
+                         "X_acc %.1f, X_gyro %.1f\n"
+                         "Y_acc %.1f, Y_gyro %.1f\n"
+                         "Z_acc %.1f, Z_gyro %.1f",
+                         (double)acceleration.acce_x, (double)rotation.gyro_x,
+                         (double)acceleration.acce_y, (double)rotation.gyro_y,
+                         (double)acceleration.acce_z, (double)rotation.gyro_z);
+                display_message(disp, text);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }

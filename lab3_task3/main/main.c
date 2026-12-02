@@ -11,7 +11,7 @@
 #include "lvgl.h"
 #include "pin_config.h"
 #include <stdio.h>
-
+#include <stdatomic.h>
 // MPU6050
 #include "mpu6050.h"
 #include "unity.h"
@@ -23,6 +23,10 @@ static const char *TAG = "lab3_task3";
 
 #define I2C_MASTER_NUM I2C_NUM_0  /*!< I2C port number for master dev */
 #define I2C_MASTER_FREQ_HZ 400000 /*!< I2C master clock frequency */
+#define MPU6050_I2C_SDA 13
+#define MPU6050_I2C_SCL 42
+static atomic_bool read_requested = false;
+#define BUTTON_DEBOUNCE_US 200000
 
 static mpu6050_handle_t mpu6050_dev = NULL;
 static lv_disp_t *disp;
@@ -30,9 +34,9 @@ static lv_disp_t *disp;
 static void i2c_bus_init(void) {
   i2c_config_t conf;
   conf.mode = I2C_MODE_MASTER;
-  conf.sda_io_num = (gpio_num_t)MPU6050_SDA_PIN;
+  conf.sda_io_num = (gpio_num_t)MPU6050_I2C_SDA;
   conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-  conf.scl_io_num = (gpio_num_t)MPU6050_SCL_PIN;
+  conf.scl_io_num = (gpio_num_t)MPU6050_I2C_SCL;
   conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
   conf.master.clk_speed = I2C_MASTER_FREQ_HZ;
   conf.clk_flags = I2C_SCLK_SRC_FLAG_FOR_NOMAL;
@@ -47,7 +51,7 @@ static void i2c_bus_init(void) {
 // MPU6050 sensor setup function
 static void mpu6050_setup(void) {
   i2c_bus_init();
-  mpu6050_dev = mpu6050_create(0, 0x68u);
+  mpu6050_dev = mpu6050_create(I2C_MASTER_NUM, 0x68u);
   mpu6050_config(mpu6050_dev, ACCE_FS_4G, GYRO_FS_500DPS);
   mpu6050_wake_up(mpu6050_dev);
   ESP_LOGI(TAG, "MPU6050 sensor initialized");
@@ -125,10 +129,81 @@ static lv_disp_t *gui_setup(void) {
   return disp;
 }
 
+static esp_err_t read_mpu(mpu6050_acce_value_t  *acceleration, mpu6050_gyro_value_t  *rotation) {
+    mpu6050_acce_value_t acceleration_data;
+    mpu6050_gyro_value_t rotation_data;
+    mpu6050_get_gyro(mpu6050_dev, &rotation_data);
+    (mpu6050_get_acce(mpu6050_dev, &acceleration_data));
+    
+
+    *acceleration =  acceleration_data;
+    *rotation = rotation_data;
+    ESP_LOGI(TAG, "Read");
+    return ESP_OK;
+}
+
+// Clear the previous screen and replace it with a single centered message.
+static void display_message(lv_disp_t *disp, const char *text) {
+    lvgl_port_lock(0);
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_clean(scr);
+    lv_obj_t *label = lv_label_create(scr);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+    lv_obj_center(label);
+    lvgl_port_unlock();
+}
+
+// Request a reading; the main loop performs the ADC and LCD operations.
+static void IRAM_ATTR button_isr_handler(void *arg) {
+    static int64_t last_press_us = -BUTTON_DEBOUNCE_US;
+    int64_t now = esp_timer_get_time();
+    if (now - last_press_us < BUTTON_DEBOUNCE_US) {
+        return;
+    }
+    last_press_us = now;
+
+    atomic_store(&read_requested, true);
+}
+
+
 void app_main(void) {
   // Initialize GUI and get display handle
   disp = gui_setup();
 
   // Initialize MPU6050 sensor
   mpu6050_setup();
+  gpio_config_t button_config = {
+        .pin_bit_mask = 1ULL << BUTTON_PIN0,
+        .mode = GPIO_MODE_INPUT,
+        .intr_type = GPIO_INTR_ANYEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&button_config));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BUTTON_PIN0, button_isr_handler, disp));
+
+
+    while (true) {
+
+        if (atomic_exchange(&read_requested, false)) {
+            mpu6050_acce_value_t acceleration;
+            mpu6050_gyro_value_t rotation;
+            esp_err_t err = read_mpu(&acceleration, &rotation);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Read failed: %s", esp_err_to_name(err));
+                display_message(disp, "Read Failed. Press to retry.");
+            } else {
+                char text[160];
+                snprintf(text, sizeof(text),
+                         "X_acc %.1f, X_gyro %.1f\n"
+                         "Y_acc %.1f, Y_gyro %.1f\n"
+                         "Z_acc %.1f, Z_gyro %.1f",
+                         (double)acceleration.acce_x, (double)rotation.gyro_x,
+                         (double)acceleration.acce_y, (double)rotation.gyro_y,
+                         (double)acceleration.acce_z, (double)rotation.gyro_z);
+                display_message(disp, text);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }
