@@ -81,12 +81,13 @@ menu "Desk assistant"
         default n
 
     config DESK_COMPANION_GESTURES_ENABLE
-        bool "Permit small companion head gestures after physical testing"
+        bool "Permit companion head motion after physical testing"
         depends on DESK_COMPANION_ENABLE && DESK_HEAD_ENABLE
         default n
         help
             Both this switch and the Pi movement setting must permit gestures.
-            Relative offsets are limited to five degrees, within existing head
+            Expression offsets are limited to five degrees. Optional Pi wide_looks
+            allows slower 10..75 degree horizontal idle looks inside the head
             limits. Touch, alarms and requested head movement interrupt them.
 
     config DESK_COMPANION_NFC_ENABLE
@@ -177,6 +178,14 @@ menu "Desk assistant"
         depends on DESK_LAMP_SERVO_ENABLE
         range 1 180
         default 120
+
+    config DESK_LAMP_DIRECT
+        bool "Move directly to lamp ON/OFF endpoints without a rest pose"
+        depends on DESK_LAMP_SERVO_ENABLE
+        default n
+        help
+            For a linkage that stays at its selected endpoint. PWM stops after
+            600 ms; no intermediate or return-to-rest pose is commanded.
 
     config DESK_LAMP_REST_ANGLE
         int "External servo neutral/released position"

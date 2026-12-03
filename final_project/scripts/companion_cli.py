@@ -24,8 +24,9 @@ def main():
     settings = sub.add_parser("settings")
     for key in ("playfulness", "talkativeness"):
         settings.add_argument("--" + key, type=float)
-    for key in ("movement", "leds", "idle-gestures", "quiet-hours"):
+    for key in ("movement", "leds", "idle-gestures", "quiet-hours", "wide-looks"):
         settings.add_argument("--" + key, choices=["on", "off"])
+    settings.add_argument("--look-angle", type=int)
     settings.add_argument("--quiet-start", type=int)
     settings.add_argument("--quiet-end", type=int)
     settings.add_argument("--timezone")
@@ -66,7 +67,7 @@ def main():
         for key in body:
             value = getattr(args, key, None)
             if value is not None:
-                body[key] = value == "on" if key in ("movement", "leds", "idle_gestures", "quiet_hours") else value
+                body[key] = value == "on" if key in ("movement", "leds", "idle_gestures", "quiet_hours", "wide_looks") else value
         result = request("settings", body, "PUT")
     print(json.dumps(result, indent=2))
     return 0 if result.get("ok") else 1

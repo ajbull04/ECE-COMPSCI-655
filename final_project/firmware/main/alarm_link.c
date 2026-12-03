@@ -151,7 +151,7 @@ static void service_actuator(char *pending_id, char *pending_ack)
         const cJSON *pitch = cJSON_GetObjectItemCaseSensitive(json, "pitch");
         if (cJSON_IsNumber(yaw) && cJSON_IsNumber(pitch) &&
             yaw->valuedouble == yaw->valueint && pitch->valuedouble == pitch->valueint &&
-            yaw->valuedouble >= -30 && yaw->valuedouble <= 30 &&
+            yaw->valuedouble >= -75 && yaw->valuedouble <= 75 &&
             pitch->valuedouble >= 5 && pitch->valuedouble <= 35) {
             result = desk_head_move(yaw->valueint, pitch->valueint);
         }

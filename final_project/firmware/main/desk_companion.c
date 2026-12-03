@@ -21,6 +21,8 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
+static void request_cue(const char *expression,bool wide);
+
 #if CONFIG_DESK_COMPANION_ENABLE
 static const char *TAG = "desk_companion";
 typedef enum { CUE_NONE, CUE_CURIOUS, CUE_FOCUSED, CUE_CONFUSED, CUE_DELIGHTED, CUE_PLAYFUL } cue_t;
@@ -35,6 +37,8 @@ static unsigned s_cue_generation;
 static atomic_uint s_interrupt;
 static atomic_bool s_ready;
 static bool s_focus, s_quiet = true, s_idle_gestures, s_movement, s_leds, s_speech_allowed;
+static bool s_wide_looks, s_requested_wide;
+static int s_look_angle=45;
 static int s_playfulness = 50;
 static unsigned s_activity_level;
 static int64_t s_context_at, s_interaction_at, s_delighted_at;
@@ -42,7 +46,7 @@ static bool s_fetching;
 static i2c_master_dev_handle_t s_body;
 static atomic_bool s_lights_available;
 static QueueHandle_t s_head_jobs, s_comments;
-typedef struct { int yaw, pitch; unsigned interrupt, generation; } head_job_t;
+typedef struct { int yaw, pitch; bool wide; unsigned interrupt, generation; } head_job_t;
 typedef struct { char id[37]; unsigned interrupt; int64_t expires; } comment_job_t;
 
 static cue_t parse_cue(const char *name)
@@ -76,9 +80,10 @@ static void head_task(void *unused)
     head_job_t job;
     while (true) {
         if (xQueueReceive(s_head_jobs, &job, portMAX_DELAY) != pdTRUE) continue;
-        if (atomic_load(&s_interrupt) != job.interrupt || !desk_audio_idle() || strcmp(desk_ui_activity(),"idle")) continue;
+        if (atomic_load(&s_interrupt) != job.interrupt || desk_head_busy() || !desk_audio_idle() || strcmp(desk_ui_activity(),"idle")) continue;
         // Head driver serializes with requested camera moves and checks cancellation.
-        desk_head_gesture(job.yaw, job.pitch, job.generation);
+        if(job.wide) desk_head_look(job.yaw,job.generation);
+        else desk_head_gesture(job.yaw, job.pitch, job.generation);
     }
 }
 #endif
@@ -91,7 +96,7 @@ static void download_task(void *unused)
         int16_t *pcm = NULL;
         esp_http_client_handle_t client = NULL;
         bool accepted = false;
-        if (atomic_load(&s_interrupt) != job.interrupt || !desk_audio_idle() ||
+        if (atomic_load(&s_interrupt) != job.interrupt || desk_head_busy() || !desk_audio_idle() ||
             !desk_network_connected() || !desk_tls_clock_ready()) goto cleanup;
         char url[256], authorization[160];
         int n = snprintf(url, sizeof(url), "%s/comments/%s", CONFIG_DESK_PI_COMPANION_URL, job.id);
@@ -142,13 +147,17 @@ static void companion_task(void *unused)
     int64_t last_gesture = 0;
     int64_t last_cue_at=0;
     cue_t last_cue=CUE_NONE;
-    bool head_sent = false, previous_focus = false;
+    bool head_sent = false, previous_focus = false, wide_cue=false;
     while (true) {
         if(!s_ready) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
         int64_t now = esp_timer_get_time()/1000;
         portENTER_CRITICAL(&s_lock);
         unsigned requested_generation = s_cue_generation;
         cue_t requested = s_requested;
+        bool requested_wide=s_requested_wide, wide_looks=s_wide_looks;
+#if CONFIG_DESK_COMPANION_GESTURES_ENABLE
+        int look_angle=s_look_angle;
+#endif
         bool focus = s_focus, quiet = s_quiet, idle_gestures = s_idle_gestures;
         bool leds = s_leds;
 #if CONFIG_DESK_COMPANION_GESTURES_ENABLE
@@ -169,7 +178,7 @@ static void companion_task(void *unused)
         }
         if (focus != previous_focus) { desk_ui_set_focusing(focus); previous_focus = focus; }
         if (requested_generation != generation) {
-            generation = requested_generation; cue = requested; began = now;
+            generation = requested_generation; cue = requested; began = now; wide_cue=requested_wide;
             phase = -2; head_sent = false;
             if(cue!=CUE_NONE) { last_cue=cue; last_cue_at=now; }
             if (cue == CUE_DELIGHTED) {
@@ -178,10 +187,10 @@ static void companion_task(void *unused)
             ESP_LOGI(TAG, "CUE: %s (activity preserved)", CUES[cue]);
         }
         const char *activity = desk_ui_activity();
-        bool idle = desk_audio_idle() && (!strcmp(activity, "idle") || !strcmp(activity, "focusing") || !strcmp(activity, "sleeping"));
+        bool idle = !desk_head_busy() && desk_audio_idle() && (!strcmp(activity, "idle") || !strcmp(activity, "focusing") || !strcmp(activity, "sleeping"));
         // Eye overlays preserve the actual activity. Head work is eligible only
         // at its scheduled beat while idle; skipped work is never deferred.
-        if (!strcmp(activity,"alarm") || now - began > 2400) {
+        if (!strcmp(activity,"alarm") || now - began > (wide_cue?11000:2400)) {
             if(cue!=CUE_NONE) desk_head_cancel_gesture();
             cue = CUE_NONE;
         }
@@ -196,7 +205,8 @@ static void companion_task(void *unused)
             if (movement && fresh && idle && !strcmp(activity,"idle") && !focus && desk_head_enabled()) {
                 head_job_t job = {.yaw = cue == CUE_PLAYFUL ? 5 : cue == CUE_CONFUSED ? 2 : 0,
                     .pitch = cue == CUE_DELIGHTED ? 3 : 2, .interrupt = atomic_load(&s_interrupt),
-                    .generation = desk_head_gesture_generation()};
+                    .generation = desk_head_gesture_generation(), .wide=wide_cue};
+                if(wide_cue) { job.yaw=(esp_random()&1)?look_angle:-look_angle; job.pitch=0; }
                 xQueueOverwrite(s_head_jobs, &job);
             }
 #endif
@@ -223,7 +233,7 @@ static void companion_task(void *unused)
                 if (idle_gestures && cue == CUE_NONE && now - last_gesture >= cadence.gesture_gap_ms &&
                     !(last_cue==ambient&&now-last_cue_at<cadence.repeat_guard_ms) &&
                     esp_random()%100 < (unsigned)playfulness*cadence.chance_percent/100) {
-                    desk_companion_cue(CUES[ambient]); last_gesture = now;
+                    request_cue(CUES[ambient],wide_looks); last_gesture = now;
                 }
             }
         }
@@ -259,14 +269,16 @@ void desk_companion_event(const char *name)
 #endif
 }
 
-void desk_companion_cue(const char *expression)
+void desk_companion_cue(const char *expression) { request_cue(expression,false); }
+
+static void request_cue(const char *expression,bool wide)
 {
 #if CONFIG_DESK_COMPANION_ENABLE
     cue_t cue = parse_cue(expression);
     if (!s_ready || cue == CUE_NONE) return;
     desk_head_cancel_gesture();
     portENTER_CRITICAL(&s_lock);
-    s_requested = cue; s_cue_generation++;
+    s_requested = cue; s_requested_wide=wide; s_cue_generation++;
     portEXIT_CRITICAL(&s_lock);
 #endif
 }
@@ -275,7 +287,7 @@ void desk_companion_interrupt(void)
 {
 #if CONFIG_DESK_COMPANION_ENABLE
     atomic_fetch_add(&s_interrupt, 1);
-    desk_head_cancel_gesture();
+    desk_head_interrupt();
     desk_audio_cancel_comment();
     portENTER_CRITICAL(&s_lock); s_requested = CUE_NONE; s_cue_generation++; s_fetching=false; portEXIT_CRITICAL(&s_lock);
     if (s_head_jobs) xQueueReset(s_head_jobs);
@@ -371,6 +383,10 @@ void desk_companion_context(const cJSON *context, int64_t request_ms)
     const cJSON *movement=cJSON_GetObjectItemCaseSensitive(context,"movement"), *leds=cJSON_GetObjectItemCaseSensitive(context,"leds");
     const cJSON *idle=cJSON_GetObjectItemCaseSensitive(context,"idle_gestures"), *play=cJSON_GetObjectItemCaseSensitive(context,"playfulness");
     const cJSON *speech=cJSON_GetObjectItemCaseSensitive(context,"unsolicited_speech");
+    const cJSON *wide=cJSON_GetObjectItemCaseSensitive(context,"wide_looks");
+    const cJSON *angle=cJSON_GetObjectItemCaseSensitive(context,"look_angle");
+    if(wide && !cJSON_IsBool(wide)) return;
+    if(angle && (!cJSON_IsNumber(angle)||angle->valuedouble!=angle->valueint||angle->valueint<10||angle->valueint>75)) return;
     const cJSON *activity_level=cJSON_GetObjectItemCaseSensitive(context,"activity_level");
     unsigned level=0;
     if(cJSON_IsString(activity_level)) {
@@ -382,10 +398,11 @@ void desk_companion_context(const cJSON *context, int64_t request_ms)
         !cJSON_IsNumber(play)||play->valuedouble!=play->valueint||play->valueint<0||play->valueint>100) return;
     portENTER_CRITICAL(&s_lock);
     bool cancel = (cJSON_IsTrue(focus)&&!s_focus)||(cJSON_IsTrue(quiet)&&!s_quiet)||(!cJSON_IsTrue(movement)&&s_movement)||
-        (!cJSON_IsTrue(speech)&&s_speech_allowed);
+        (!cJSON_IsTrue(speech)&&s_speech_allowed) || (!cJSON_IsTrue(wide)&&s_wide_looks);
     s_focus=cJSON_IsTrue(focus); s_quiet=cJSON_IsTrue(quiet); s_movement=cJSON_IsTrue(movement);
     s_leds=cJSON_IsTrue(leds); s_idle_gestures=cJSON_IsTrue(idle); s_playfulness=play->valueint;
     s_speech_allowed=cJSON_IsTrue(speech);
+    s_wide_looks=cJSON_IsTrue(wide); s_look_angle=angle?angle->valueint:45;
     s_activity_level=level;
     s_context_at=esp_timer_get_time()/1000;
     const cJSON *recent=cJSON_GetObjectItemCaseSensitive(context,"recent_interaction_seconds");

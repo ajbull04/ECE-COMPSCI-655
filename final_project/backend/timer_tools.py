@@ -115,7 +115,7 @@ class TimerTools:
 
             @self.server.tool()
             async def move_camera(yaw: int, pitch: int) -> dict:
-                """Turn the built-in head to a bounded pose: yaw -30..30, pitch 5..35 degrees.
+                """Turn the built-in head to a bounded pose: yaw -75..75, pitch 5..35 degrees.
                 This moves the camera using the robot body servos, not the external lamp servo.
                 """
                 if camera.busy.locked():
@@ -129,6 +129,14 @@ class TimerTools:
                 This is a bounded search, not continuous tracking or a full-room search.
                 """
                 return await camera.find_person(self.call_id)
+
+            @self.server.tool()
+            async def find_person_wide() -> dict:
+                """When asked to search wider or look around for the user, slowly scan up to five
+                views across yaw -70..70. Stop on a visible person, ambiguity or failure.
+                No identification or continuous tracking.
+                """
+                return await camera.find_person(self.call_id, wide=True)
 
         self.client = Client(self.server, read_timeout_seconds=130)
 
@@ -161,7 +169,7 @@ class TimerTools:
             allowed["set_desk_light"] = {"state"}
             allowed["get_motion_status"] = set()
         if any(tool["name"] == "look_at_scene" for tool in self.definitions):
-            allowed.update({"look_at_scene": {"question"}, "move_camera": {"yaw", "pitch"}, "find_person": set()})
+            allowed.update({"look_at_scene": {"question"}, "move_camera": {"yaw", "pitch"}, "find_person": set(), "find_person_wide": set()})
         if name not in allowed or not isinstance(arguments, dict) or set(arguments) != allowed[name]:
             return {"ok": False, "error": "Unknown tool or invalid arguments"}
         if name == "set_timer" and (type(arguments["duration_seconds"]) is not int or
@@ -181,7 +189,7 @@ class TimerTools:
         if name == "look_at_scene" and (not isinstance(arguments["question"], str) or not 1 <= len(arguments["question"]) <= 500):
             return {"ok": False, "error": "Question must be 1 to 500 characters"}
         if name == "move_camera" and (any(type(v) is not int for v in arguments.values()) or not (
-                -30 <= arguments["yaw"] <= 30 and 5 <= arguments["pitch"] <= 35)):
+                -75 <= arguments["yaw"] <= 75 and 5 <= arguments["pitch"] <= 35)):
             return {"ok": False, "error": "Head pose is outside allowed bounds"}
         self.call_id = call_id
         result = await self.client.call_tool(name, arguments)

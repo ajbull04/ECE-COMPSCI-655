@@ -66,8 +66,8 @@ class Actuators:
                 return {"ok": False, "error": "Snapshot takes no arguments"}
         elif action == "head_move":
             if set(arguments) != {"yaw", "pitch"} or any(type(v) is not int for v in arguments.values()) or not (
-                -30 <= arguments["yaw"] <= 30 and 5 <= arguments["pitch"] <= 35):
-                return {"ok": False, "error": "Head bounds: yaw -30..30, pitch 5..35 whole degrees"}
+                -75 <= arguments["yaw"] <= 75 and 5 <= arguments["pitch"] <= 35):
+                return {"ok": False, "error": "Head bounds: yaw -75..75, pitch 5..35 whole degrees"}
         else:
             return {"ok": False, "error": "Unknown actuator action"}
         previous = self.history.get(call_id)
@@ -88,7 +88,8 @@ class Actuators:
             return {"ok": False, "error": "Light servo is not calibrated; test its positions first"}
         if self.current and not self.current.done.is_set():
             return {"ok": False, "error": "Another servo command is in progress"}
-        command = Command(action, arguments, self.clock() + self.timeout)
+        timeout = max(self.timeout, 25) if action == "head_move" else self.timeout
+        command = Command(action, arguments, self.clock() + timeout)
         self.current = command
         self.history[call_id] = command
         while len(self.history) > 256:
@@ -96,7 +97,7 @@ class Actuators:
         self.queued.set()
         logger.info("ACTUATOR QUEUED: %s id=%s", action, command.id)
         try:
-            await asyncio.wait_for(command.done.wait(), self.timeout)
+            await asyncio.wait_for(command.done.wait(), timeout)
         except (TimeoutError, asyncio.CancelledError) as exc:
             if command.result is None:
                 command.result = {"ok": False, "error": (

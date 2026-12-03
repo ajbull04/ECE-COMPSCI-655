@@ -231,8 +231,8 @@ def test_mcp_camera_tools_are_explicit_and_validate_motion(tmp_path):
         camera = ScanCamera([1, 1])
         async with TimerTools(TimerStore(tmp_path / "timers.db"), camera=camera) as tools:
             names = {item["name"] for item in tools.definitions}
-            assert {"look_at_scene", "move_camera", "find_person"} <= names
-            assert not (await tools.call("move_camera", {"yaw": 31, "pitch": 15}, "bad"))["ok"]
+            assert {"look_at_scene", "move_camera", "find_person", "find_person_wide"} <= names
+            assert not (await tools.call("move_camera", {"yaw": 76, "pitch": 15}, "bad"))["ok"]
             assert not (await tools.call("move_camera", {"yaw": True, "pitch": 15}, "bad"))["ok"]
             assert camera.moves == []
             assert (await tools.call("look_at_scene", {"question": "What is there?"}, "look"))["ok"]
@@ -259,3 +259,28 @@ def test_camera_config_preserves_lamp_voice_and_network_and_can_disable(tmp_path
     configure(config, enabled=False)
     assert "# CONFIG_DESK_CAMERA_ENABLE is not set" in config.read_text()
     assert "# CONFIG_SPIRAM is not set" in config.read_text()
+
+
+def test_wide_search_bounded_early_stop_and_uncertainty():
+    camera = ScanCamera([0] * 5)
+    result = asyncio.run(camera.find_person("wide", wide=True))
+    assert result["ok"] and not result["found"] and camera.captures == 5
+    assert camera.moves == [(0, 15), (-35, 15), (35, 15), (-70, 15), (70, 15), (0, 15)]
+    for last in (1, 2, None, VoiceError("Unavailable")):
+        camera = ScanCamera([0, 0, last])
+        result = asyncio.run(camera.find_person("wide", wide=True))
+        assert len(camera.moves) == 3 and camera.captures == 3
+        assert result["ok"] == (last in (1, 2))
+        if last in (1, 2):
+            assert result["found"] == (last == 1)
+            assert result["yaw"] == 35
+
+
+def test_wide_search_mcp_tool_routes_to_wide_scan(tmp_path):
+    async def scenario():
+        camera = ScanCamera([0, 0, 0, 1])
+        async with TimerTools(TimerStore(tmp_path / "timers.db"), camera=camera) as tools:
+            result = await tools.call("find_person_wide", {}, "wide-tool")
+            assert result["ok"] and result["found"] and result["yaw"] == -70
+            assert len(camera.moves) == 4
+    asyncio.run(scenario())

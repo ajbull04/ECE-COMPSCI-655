@@ -41,8 +41,8 @@ hardware work, or a busy head driver. Eyes can react while listening without
 moving the microphone. Skipped head work is dropped, not played after the user
 finishes talking. On interruption, torque is released; an old return-to-pose
 command is not queued. Gesture targets are measured relative to the current
-pose, at most 5 degrees per axis, inside the existing yaw -30..30 / pitch 5..35
-bounds. No automatic boot pose is commanded.
+pose. Expression cues stay within 5 degrees per axis, inside yaw -75..75 /
+pitch 5..35 bounds. Opt-in wide idle looks use the separate range below. No automatic boot pose is commanded.
 
 ## Event and priority design
 
@@ -304,3 +304,35 @@ Hardware references: [StackChan-BSP](https://github.com/m5stack/StackChan-BSP),
 [PY32 RGB implementation](https://github.com/m5stack/StackChan-BSP/blob/main/src/drivers/PY32IOExpander/PY32IOExpander.cpp),
 [M5Unit-NFC](https://github.com/m5stack/M5Unit-NFC),
 [Realtime text input](https://developers.openai.com/api/docs/guides/realtime-conversations).
+
+## Slow, wider idle looks
+
+After updating the backend and firmware, first verify requested head movement
+with `scripts/camera_cli.py move 0 15`, then individual -45/45 degree moves. Keep
+cables slack and the head's travel clear. New slow motion is build-tested but
+requires this physical check. Enable the optional behavior on the Pi:
+
+```bash
+cd ~/desk-assistant
+.venv/bin/python scripts/companion_cli.py settings --movement on --idle-gestures on --wide-looks on --look-angle 45
+```
+
+Eligible idle cues now make a slow horizontal look in a random direction and
+return to the measured starting pose. `look_angle` is the relative excursion
+(10..75 degrees); absolute yaw is clamped to -75..75 degrees and stored hardware
+limits still apply. Pitch stays unchanged. Taps and other direct expressions
+retain their small gestures. A tap cancels a look without replaying its return.
+Focus, quiet hours, recent engagement, cadence and playfulness gates still apply.
+These idle looks do not capture images or call AI.
+
+For a short demonstration, use `companion_cli.py activity demo`, tap and release
+the robot, then leave it idle. Demo opportunities occur every 8..15 seconds;
+with high playfulness, a wide look can last several seconds. Demo expires after
+10 minutes. To return to small idle gestures:
+
+```bash
+.venv/bin/python scripts/companion_cli.py settings --wide-looks off
+```
+
+An AI camera search remains explicitly requested: `camera_cli.py find --wide`
+or say “Search wider for me.” See [camera search](camera-search.md).

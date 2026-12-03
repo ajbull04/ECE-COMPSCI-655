@@ -141,7 +141,7 @@ On the Pi, test small, slow movements individually:
 ```
 
 Each successful move should log `HEAD MOVE VERIFIED`, using feedback rather than
-only acknowledging a UART write. Current limits are yaw **−30° to +30°**, pitch
+only acknowledging a UART write. Current limits are yaw **−75° to +75°**, pitch
 **5° to 35°**. Coordinates follow the official BSP's joint-zero convention, not
 the external servo's 0–180° convention. Verify direction and that the image changes
 with the head. If it strains, stalls, or moves unexpectedly, stop and share the
@@ -173,6 +173,41 @@ exchange now permits a longer bounded wait for this tool. A scan may take severa
 seconds or longer on weak Wi-Fi. New push-to-talk presses are ignored while the
 current exchange is busy; this version has no voice interruption during a scan.
 Timer alarms still play after the audio interaction finishes.
+
+## Wider, slower looks and search
+
+Requested moves now use coordinated position waypoints at about 20 degrees per
+second. The software yaw envelope is -75..75 degrees; pitch stays 5..35 degrees.
+The driver also checks the stored hardware limits, reads position during travel,
+aborts excessive tracking error, and releases torque on completion or failure.
+It preserves positional mode and factory calibration. These are broad left/right
+turns, not a continuous 360-degree spin. New timing and range need physical testing.
+A tap interrupts head movement when the companion is enabled. Interrupted motion
+is not replayed or automatically returned to its previous pose.
+
+After updating both the Pi backend and firmware, clear the head's path and test
+one command at a time on the Pi:
+
+```bash
+.venv/bin/python scripts/camera_cli.py move 0 15
+.venv/bin/python scripts/camera_cli.py move -45 15
+.venv/bin/python scripts/camera_cli.py move 45 15
+.venv/bin/python scripts/camera_cli.py move 0 15
+```
+
+Once those work, try larger turns up to 75 degrees. For a requested wider search:
+
+```bash
+.venv/bin/python scripts/camera_cli.py find --wide
+```
+
+Or say **“Search wider for me.”** The new MCP tool `find_person_wide` checks up to
+five views `(0, -35, 35, -70, 70)` at pitch 15, with a 120-second overall deadline.
+It stops at a view containing one or several people, or on an uncertain/error
+result. With no people visible it returns to center. It does not identify you,
+precisely center a person, track continuously, or run without a request. The
+original `find_person` tool and plain CLI `find` keep their three-view behavior.
+Each checked view can incur one cloud vision request.
 
 ## Architecture
 

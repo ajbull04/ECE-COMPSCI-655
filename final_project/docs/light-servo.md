@@ -111,7 +111,7 @@ force its geared shaft.
 
 ## 4. Measure the switch positions
 
-This design assumes a two-position physical switch with accessible ON and OFF
+The rest/press/return mode assumes a two-position physical switch with accessible ON and OFF
 press locations. A single pushbutton that toggles power needs additional state
 feedback to guarantee an explicit on/off action.
 
@@ -188,3 +188,39 @@ credentials. Physical movement and switch angles still require the steps above.
 
 Hardware references: [StackChan PORT.B pin map](https://docs.m5stack.com/en/StackChan),
 [Servo Kit 180 specifications](https://docs.m5stack.com/en/accessory/Servo_Kit_180).
+
+## Direct endpoint linkage (current measured setup)
+
+The mounted linkage uses OFF=60 degrees and ON=180 degrees. It stays at the
+selected endpoint and must not return to a neutral position. Select direct mode
+on the Mac:
+
+```bash
+cd /Users/ajbull/ECE655/ECE-COMPSCI-655/final_project
+python3 scripts/configure_servo.py --calibrated --direct --min-angle 60 --max-angle 180 --on-angle 180 --off-angle 60
+. /Users/ajbull/esp/esp-idf/export.sh
+cd firmware
+idf.py -p /dev/cu.usbmodem11301 build flash monitor
+```
+
+`--direct` requires only two distinct measured on/off positions. The stored rest
+angle is unused. Each on/off command sends its target PWM for 600 ms, then stops
+PWM just like the manual tests. No rest pose is commanded before or afterward,
+and startup does not move the servo. This does not provide powered holding torque
+or measure whether the lamp actually changed state.
+
+With the backend running, test separately on the Pi:
+
+```bash
+cd ~/desk-assistant
+.venv/bin/python scripts/light_cli.py off
+.venv/bin/python scripts/light_cli.py on
+```
+
+Then try the spoken requests “Light off” and “Light on.” The firmware now reports
+`calibrated=yes`, allowing the existing AI/MCP light tool. Direct movement logs
+`LAMP ENDPOINT`, followed by `LAMP ACTION COMPLETE` on successful PWM completion.
+
+The earlier rest/press/return instructions apply to the alternative press-style
+mounting. To use that mode, run calibration without `--direct` and supply all
+three measured angles. Running `--test` disables calibrated voice control again.

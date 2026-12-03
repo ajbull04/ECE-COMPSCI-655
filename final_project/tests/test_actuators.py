@@ -161,3 +161,23 @@ def test_configure_servo_preserves_credentials_and_requires_measured_angles(tmp_
     configure(path, calibrated=True, rest=90, on=82, off=103)
     assert "CONFIG_DESK_LAMP_CALIBRATED=y" in path.read_text()
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_direct_servo_calibration_needs_only_two_distinct_measured_endpoints(tmp_path):
+    path = tmp_path / "sdkconfig"
+    path.write_text('CONFIG_DESK_AUDIO_ASSISTANT_ENABLE=y\nCONFIG_DESK_HEAD_ENABLE=y\n'
+                    'CONFIG_DESK_WIFI_SSID="TestNet"\n')
+    before = path.read_text()
+    with pytest.raises(ValueError, match="explicit"):
+        configure(path, calibrated=True, direct=True, off=60)
+    with pytest.raises(ValueError, match="bounds"):
+        configure(path, calibrated=True, direct=True, maximum=180, on=185, off=60)
+    with pytest.raises(ValueError, match="differ"):
+        configure(path, calibrated=True, direct=True, maximum=180, on=60, off=60)
+    assert path.read_text() == before
+    configure(path, calibrated=True, direct=True, minimum=60, maximum=180, on=180, off=60)
+    text = path.read_text()
+    for expected in ('CONFIG_DESK_LAMP_DIRECT=y', 'CONFIG_DESK_LAMP_CALIBRATED=y',
+                     'CONFIG_DESK_LAMP_ON_ANGLE=180', 'CONFIG_DESK_LAMP_OFF_ANGLE=60',
+                     'CONFIG_DESK_HEAD_ENABLE=y', 'CONFIG_DESK_WIFI_SSID="TestNet"'):
+        assert expected in text

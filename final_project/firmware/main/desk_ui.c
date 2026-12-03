@@ -26,6 +26,7 @@
 #include "device_link.h"
 #include "desk_audio.h"
 #include "desk_companion.h"
+#include "head_motion.h"
 
 #define WIDTH 320
 #define HEIGHT 240
@@ -327,6 +328,9 @@ esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds
     const char *target = NULL;
 #if CONFIG_DESK_AUDIO_TEST_ENABLE
     bool idle = desk_audio_idle();
+#if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
+    idle = idle && !desk_head_busy();
+#endif
 #else
     bool idle = true;
 #endif

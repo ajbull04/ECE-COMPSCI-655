@@ -48,7 +48,11 @@ esp_err_t desk_lamp_start(void)
 {
 #if CONFIG_DESK_LAMP_SERVO_ENABLE
     if (CONFIG_DESK_LAMP_MIN_ANGLE >= CONFIG_DESK_LAMP_MAX_ANGLE ||
-        !valid_angle(CONFIG_DESK_LAMP_REST_ANGLE) || !valid_angle(CONFIG_DESK_LAMP_ON_ANGLE) ||
+#if !CONFIG_DESK_LAMP_DIRECT
+        !valid_angle(CONFIG_DESK_LAMP_REST_ANGLE) ||
+#endif
+        CONFIG_DESK_LAMP_ON_ANGLE == CONFIG_DESK_LAMP_OFF_ANGLE ||
+        !valid_angle(CONFIG_DESK_LAMP_ON_ANGLE) ||
         !valid_angle(CONFIG_DESK_LAMP_OFF_ANGLE)) return ESP_ERR_INVALID_ARG;
     const ledc_timer_config_t timer = {
         .speed_mode = SERVO_MODE, .timer_num = SERVO_TIMER,
@@ -110,13 +114,18 @@ esp_err_t desk_lamp_set(bool on)
 #if CONFIG_DESK_LAMP_SERVO_ENABLE
     if (!desk_lamp_calibrated()) return ESP_ERR_INVALID_STATE;
     int target = on ? CONFIG_DESK_LAMP_ON_ANGLE : CONFIG_DESK_LAMP_OFF_ANGLE;
+#if CONFIG_DESK_LAMP_DIRECT
+    ESP_LOGI(TAG, "LAMP ENDPOINT: requested=%s target=%d; no rest movement", on ? "on" : "off",target);
+    esp_err_t result = move(target,600);
+#else
     ESP_LOGI(TAG, "LAMP PRESS: requested=%s target=%d rest=%d", on ? "on" : "off",
              target, CONFIG_DESK_LAMP_REST_ANGLE);
     esp_err_t result = move(CONFIG_DESK_LAMP_REST_ANGLE, 300);
     if (result == ESP_OK) result = move(target, 400);
     if (result == ESP_OK) result = move(CONFIG_DESK_LAMP_REST_ANGLE, 300);
+#endif
     result = release(result);
-    ESP_LOGI(TAG, "LAMP PRESS %s; lamp power is not sensed", result == ESP_OK ? "COMPLETE" : "FAILED");
+    ESP_LOGI(TAG, "LAMP ACTION %s; lamp power is not sensed", result == ESP_OK ? "COMPLETE" : "FAILED");
     return result;
 #else
     return ESP_ERR_INVALID_STATE;

@@ -20,10 +20,12 @@ if __name__ == "__main__":
     move.add_argument("yaw", type=int)
     move.add_argument("pitch", type=int)
     sub.add_parser("look").add_argument("question", nargs="?", default="Describe what is visible.")
-    sub.add_parser("find")
+    sub.add_parser("find").add_argument("--wide", action="store_true")
     args = parser.parse_args()
     payload = {"yaw": args.yaw, "pitch": args.pitch} if args.command == "move" else (
         {"question": args.question} if args.command == "look" else {})
+    if args.command == "find":
+        payload = {"wide": args.wide}
     path = "find-person" if args.command == "find" else args.command
     try:
         host = ipaddress.IPv4Address(args.host)
@@ -33,7 +35,7 @@ if __name__ == "__main__":
         context = ssl.create_default_context(cafile=str(ROOT / ".tls/server.crt"))
         request = Request(f"https://{host}:8443/camera/{path}", data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-        with urlopen(request, context=context, timeout=120) as response:
+        with urlopen(request, context=context, timeout=140) as response:
             body = response.read(262144)
             if args.command == "snapshot":
                 if response.headers.get_content_type() != "image/jpeg" or not body.startswith(b"\xff\xd8"):

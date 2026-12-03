@@ -404,3 +404,16 @@ def test_native_gesture_bounds_are_relative_clamped_and_reject_unsafe_inputs(tmp
     subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "firmware/main"),
                     str(ROOT / "tests/companion_policy_test.c"), "-o", str(executable)], check=True, capture_output=True)
     subprocess.run([str(executable)], check=True, capture_output=True)
+
+
+def test_wide_look_settings_are_opt_in_bounded_and_sent_to_device(tmp_path):
+    p, _, _ = policy(tmp_path)
+    assert not p.settings.wide_looks
+    p.configure({**p.settings.model_dump(), "movement": True, "wide_looks": True, "look_angle": 75})
+    context = p.poll(report())
+    assert context["wide_looks"] is True and context["look_angle"] == 75
+    loaded, _, _ = policy(tmp_path)
+    assert loaded.settings.wide_looks and loaded.settings.look_angle == 75
+    for invalid in (9, 76, True, 45.5):
+        with pytest.raises(ValidationError):
+            Settings(look_angle=invalid)

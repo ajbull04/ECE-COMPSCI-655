@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <limits.h>
 #include "companion_policy.h"
+#include "head_policy.h"
 int main(void)
 {
     desk_cadence_t normal=desk_companion_cadence(0), lively=desk_companion_cadence(1), demo=desk_companion_cadence(2);
@@ -21,16 +22,27 @@ int main(void)
     int zero[]={460,620},base[]={380,684},target[2];
     assert(desk_gesture_targets(zero,base,5,3,target));
     assert(target[0]==396 && target[1]==693); // Relative, not recentered.
-    int edge[]={556,732};
+    int edge[]={700,732};
     assert(desk_gesture_targets(zero,edge,5,5,target));
-    assert(target[0]==556 && target[1]==732); // Clamp to pre-existing absolute limits.
+    assert(target[0]==700 && target[1]==732); // Clamp to pre-existing absolute limits.
     assert(!desk_gesture_targets(zero,base,6,0,target));
     assert(!desk_gesture_targets(zero,base,INT_MIN,0,target));
-    int invalid[]={557,684};
+    int invalid[]={701,684};
     assert(!desk_gesture_targets(zero,invalid,0,1,target));
     int invalid_pitch[]={460,620};
     assert(!desk_gesture_targets(zero,invalid_pitch,0,1,target));
     int bad_zero[]={1100,620};
     assert(!desk_gesture_targets(bad_zero,base,0,1,target));
+    int left[]={220,668},right[]={700,668};
+    assert(desk_head_travel_ms(left,right)==7500);
+    assert(desk_head_waypoint(220,700,3750,7500)==460);
+    assert(desk_head_waypoint(700,220,3750,7500)==460);
+    assert(desk_head_waypoint(220,700,8000,7500)==700);
+    assert(desk_head_travel_ms(left,left)==400);
+    int previous=220;
+    for(unsigned ms=0;ms<=7500;ms+=20) {
+        int p=desk_head_waypoint(220,700,ms,7500);
+        assert(p>=previous && p<=700 && p-previous<=2); previous=p;
+    }
     return 0;
 }

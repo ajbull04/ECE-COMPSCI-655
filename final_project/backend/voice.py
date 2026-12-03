@@ -99,7 +99,7 @@ async def openai_reply(pcm, *, connector=connect, tools=None, text_prompt=None, 
                         "For a desk lamp request, use set_desk_light only if advertised. Wait for ok=true "
                         "before confirming that you pressed its switch. Servo motion does not verify "
                         "lamp power; never claim a sensor verified the light. Use look_at_scene for a fresh "
-                        "camera view, move_camera for requested head turns, and find_person only when "
+                        "camera view, move_camera for requested head turns, and find_person (or find_person_wide for a wider search) only when "
                         "asked to find the user or a person. Report tool observations, not invented vision. "
                         "Finding one visible person does not identify the user; report ambiguity if multiple "
                         "people are visible. Search is one limited pass, not continuous tracking. "

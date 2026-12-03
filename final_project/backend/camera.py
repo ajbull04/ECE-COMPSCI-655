@@ -183,16 +183,17 @@ class Camera:
     async def move(self, yaw, pitch, call_id):
         return await self.actuators.execute("head_move", {"yaw": yaw, "pitch": pitch}, call_id)
 
-    async def find_person(self, call_id):
+    async def find_person(self, call_id, *, wide=False):
         if self.actuators is not None and (not self.actuators.camera_enabled or not self.actuators.head_enabled):
             return {"ok": False, "error": "Search requires the camera and feedback-verified head motion to be enabled"}
         if self.busy.locked():
             return {"ok": False, "error": "Camera is busy"}
         async with self.busy:
             try:
-                async with asyncio.timeout(100):
-                    # One requested pass, at most three cloud image checks. No identification.
-                    for index, yaw in enumerate((0, -25, 25)):
+                async with asyncio.timeout(120 if wide else 100):
+                    # One requested pass; never identify a person or scan in the background.
+                    views = (0, -35, 35, -70, 70) if wide else (0, -25, 25)
+                    for index, yaw in enumerate(views):
                         pose = await self.move(yaw, 15, f"{call_id}-move-{index}")
                         if not pose.get("ok"):
                             return pose
@@ -206,7 +207,7 @@ class Camera:
                                     "yaw": yaw, "pitch": 15, **scene}
                     home = await self.move(0, 15, f"{call_id}-return")
                     return {"ok": bool(home.get("ok")), "found": False,
-                            "description": "No person visible in the three checked views; this is not a full-room search"}
+                            "description": f"No person visible in the {len(views)} checked views; this is not a full-room search"}
             except VoiceError as exc:
                 return {"ok": False, "error": str(exc)}
             except TimeoutError:
@@ -217,9 +218,14 @@ class Question(BaseModel):
     question: str = Field(default="Describe what is visible.", min_length=1, max_length=500)
 
 
+class SearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wide: bool = Field(default=False, strict=True)
+
+
 class Pose(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    yaw: StrictInt = Field(ge=-30, le=30)
+    yaw: StrictInt = Field(ge=-75, le=75)
     pitch: StrictInt = Field(ge=5, le=35)
 
 
@@ -277,8 +283,8 @@ def camera_router(require_token, camera):
         return await camera.look(body.question, str(uuid4()))
 
     @router.post("/camera/find-person")
-    async def find(request: Request):
+    async def find(request: Request, body: SearchRequest = SearchRequest()):
         secure(request)
-        return await camera.find_person(str(uuid4()))
+        return await camera.find_person(str(uuid4()), wide=body.wide)
 
     return router

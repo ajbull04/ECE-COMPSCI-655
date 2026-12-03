@@ -36,8 +36,8 @@ static inline bool desk_gesture_targets(const int zero[2],const int base[2],
 {
     if(yaw_offset < -5 || yaw_offset > 5 || pitch_offset < -5 || pitch_offset > 5) return false;
     for(int i=0;i<2;i++) if(zero[i]<0||zero[i]>1000) return false;
-    int minimum[]={zero[0]-30*16/5,zero[1]+5*16/5};
-    int maximum[]={zero[0]+30*16/5,zero[1]+35*16/5};
+    int minimum[]={zero[0]-75*16/5,zero[1]+5*16/5};
+    int maximum[]={zero[0]+75*16/5,zero[1]+35*16/5};
     for(int i=0;i<2;i++) {
         if(zero[i]<0||zero[i]>1000||base[i]<0||base[i]>1000||base[i]<minimum[i]||base[i]>maximum[i]) return false;
         int value=base[i]+(i?pitch_offset:yaw_offset)*16/5;

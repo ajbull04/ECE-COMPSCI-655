@@ -36,6 +36,8 @@ class Settings(Message):
     timezone: str = Field(default="America/New_York", max_length=64)
     idle_gestures: StrictBool = True
     movement: StrictBool = False
+    wide_looks: StrictBool = False
+    look_angle: StrictInt = Field(default=45, ge=10, le=75)
     leds: StrictBool = True
     nfc_action: Literal["curious", "toggle_focus"] = "curious"
     nfc_focus_seconds: StrictInt = Field(default=1500, ge=1, le=14400)
@@ -335,6 +337,7 @@ class Companion:
                   "activity_level": self.settings.activity_level,
                   "quiet": self.quiet(), "focusing": self.focus is not None,
                   "idle_gestures": self.settings.idle_gestures, "movement": self.settings.movement,
+                  "wide_looks": self.settings.wide_looks, "look_angle": self.settings.look_angle,
                   "leds": self.settings.leds, "unsolicited_speech": self.settings.preset != "quiet" and
                     self.settings.talkativeness > 0 and not self.focus and not self.quiet(),
                   "recent_interaction_seconds": max(0, round(self.clock()-self.last_interaction)) if self.last_interaction else None,
