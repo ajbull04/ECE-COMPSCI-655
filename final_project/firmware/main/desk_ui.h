@@ -18,3 +18,7 @@ esp_err_t desk_ui_log_port_power(void);
 esp_err_t desk_ui_enable_port_power(void);
 // Local PIR visual feedback, only while idle; never starts audio capture.
 esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds);
+const char *desk_ui_activity(void);
+void desk_ui_note_interaction(void);
+esp_err_t desk_ui_expression(const char *expression, unsigned phase);
+esp_err_t desk_ui_set_focusing(bool focusing);

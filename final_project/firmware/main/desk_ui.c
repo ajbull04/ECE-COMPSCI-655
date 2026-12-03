@@ -25,6 +25,7 @@
 #include "ili9342e_init_cmds.h"
 #include "device_link.h"
 #include "desk_audio.h"
+#include "desk_companion.h"
 
 #define WIDTH 320
 #define HEIGHT 240
@@ -45,6 +46,10 @@ static atomic_bool s_ready;
 // Protected by s_display_lock, shared with the voice face updates.
 static enum { FACE_IDLE, FACE_AWAKE, FACE_SLEEPING, FACE_BUSY } s_face_mode;
 static uint64_t s_last_activity_ms, s_awake_since_ms;
+static const char *ACTIVITIES[] = {"idle","focusing","sleeping","listening","thinking","speaking","alarm","error"};
+static atomic_int s_activity;
+static bool s_focusing;
+static unsigned s_expression, s_expression_phase;
 
 static esp_err_t read_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t *value)
 {
@@ -192,15 +197,24 @@ static esp_err_t render_face(const char *state)
     bool error = strcmp(state, "error") == 0;
     bool sleeping = strcmp(state, "sleeping") == 0;
     bool awake = strcmp(state, "awake") == 0;
-    const uint16_t ink = sleeping ? 0x2104 : awake ? 0x07e0 : error ? 0xf800 : thinking ? 0xf81f :
+    bool focused = strcmp(state, "focusing") == 0;
+    bool alarm = strcmp(state, "alarm") == 0;
+    const uint16_t ink = sleeping ? 0x2104 : alarm ? 0xffe0 : awake ? 0x07e0 : error ? 0xf800 : thinking ? 0xf81f :
                          speaking ? 0xffe0 : listening ? 0x07e0 : 0x07ff;
     for (int top = 0; top < HEIGHT; top += STRIPE_HEIGHT) {
         for (int row = 0; row < STRIPE_HEIGHT; row++) {
             int y = top + row;
             for (int x = 0; x < WIDTH; x++) {
-                int eye_height = sleeping ? 2 : thinking ? 5 : listening || awake ? 26 : 20;
-                bool eye = ellipse(x, y, 105, 95, 17, eye_height) ||
-                           ellipse(x, y, 215, 95, 17, eye_height);
+                int eye_height = sleeping ? 2 : thinking ? 5 : focused ? 8 : listening || awake ? 26 : 20;
+                int left_height = eye_height, right_height = eye_height, glance = 0;
+                if (s_expression && !sleeping && !alarm) {
+                    left_height = right_height = s_expression_phase == 1 ? 2 :
+                        s_expression == 1 ? 27 : s_expression == 2 ? 8 : s_expression == 4 ? 10 : 20;
+                    if (s_expression == 3 && s_expression_phase!=1) { left_height = 9; right_height = 19; }
+                    if (s_expression == 5) { glance = s_expression_phase == 2 ? 8 : -5; if(s_expression_phase==1) right_height=20; }
+                }
+                bool eye = ellipse(x, y, 105+glance, 95, 17, left_height) ||
+                           ellipse(x, y, 215+glance, 95, 17, right_height);
                 if (error) {
                     int dx = abs(x - 105) < abs(x - 215) ? x - 105 : x - 215;
                     int dy = y - 95;
@@ -212,7 +226,9 @@ static esp_err_t render_face(const char *state)
                     (ellipse(x, y, 160, 141, 42, 29) && !ellipse(x, y, 160, 141, 37, 24) && y > 146);
                 // Bottom bar also changes state, for easy hardware verification.
                 bool bar = y >= 214 && y < 222 && x >= 60 && x < 260;
-                uint16_t color = eye || mouth || bar ? ink : 0;
+                static const uint16_t expression_colors[] = {0x07ff,0x07ff,0x7bef,0xf81f,0x07e0,0xfc1f};
+                uint16_t eye_ink = s_expression && !sleeping && !alarm ? expression_colors[s_expression] : ink;
+                uint16_t color = eye ? eye_ink : mouth || bar ? ink : 0;
                 size_t i = (row * WIDTH + x) * 2;
                 s_stripe[i] = color >> 8;
                 s_stripe[i + 1] = color & 0xff;
@@ -231,7 +247,8 @@ static esp_err_t render_face(const char *state)
 esp_err_t desk_ui_set_face(const char *state)
 {
     if (!state || (strcmp(state, "idle") && strcmp(state, "listening") &&
-                   strcmp(state, "thinking") && strcmp(state, "speaking") && strcmp(state, "error"))) {
+                   strcmp(state, "thinking") && strcmp(state, "speaking") && strcmp(state, "error") &&
+                   strcmp(state, "focusing") && strcmp(state,"alarm"))) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_ready || !s_display_lock) {
@@ -240,14 +257,61 @@ esp_err_t desk_ui_set_face(const char *state)
     if (xSemaphoreTake(s_display_lock, pdMS_TO_TICKS(1500)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    if (!strcmp(state,"idle") && s_focusing) state="focusing";
+    for (int i=0;i<8;i++) if(!strcmp(state,ACTIVITIES[i])) atomic_store(&s_activity,i);
     esp_err_t err = s_ready ? render_face(state) : ESP_ERR_INVALID_STATE;
     if (err != ESP_OK) {
         // Don't reuse a DMA buffer whose transfer may still be in flight.
         s_ready = false;
     } else {
-        s_face_mode = strcmp(state, "idle") == 0 ? FACE_IDLE : FACE_BUSY;
+        s_face_mode = !strcmp(state,"idle") || !strcmp(state,"focusing") ? FACE_IDLE : FACE_BUSY;
         s_last_activity_ms = esp_timer_get_time() / 1000;
         ESP_LOGI(TAG, "FACE APPLIED: %s", state);
+    }
+    xSemaphoreGive(s_display_lock);
+    return err;
+}
+
+const char *desk_ui_activity(void) { return ACTIVITIES[atomic_load(&s_activity)]; }
+
+void desk_ui_note_interaction(void)
+{
+    if(!s_ready) return;
+    if(s_display_lock && xSemaphoreTake(s_display_lock,pdMS_TO_TICKS(100))==pdTRUE) {
+        s_last_activity_ms=esp_timer_get_time()/1000;
+        if(s_ready && !strcmp(desk_ui_activity(),"sleeping")) {
+            atomic_store(&s_activity,s_focusing?1:0); s_face_mode=FACE_IDLE;
+            if(render_face(desk_ui_activity())!=ESP_OK) s_ready=false;
+        }
+        xSemaphoreGive(s_display_lock);
+    }
+}
+
+esp_err_t desk_ui_expression(const char *expression, unsigned phase)
+{
+    static const char *names[]={"none","curious","focused","confused","delighted","playful"};
+    unsigned code=0;
+    for(unsigned i=0;i<6;i++) if(expression&&!strcmp(expression,names[i])) code=i;
+    if (!s_ready || !s_display_lock) return ESP_ERR_INVALID_STATE;
+    if(xSemaphoreTake(s_display_lock,pdMS_TO_TICKS(100))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    s_expression=code; s_expression_phase=phase;
+    esp_err_t err=s_ready?render_face(desk_ui_activity()):ESP_ERR_INVALID_STATE;
+    if(err!=ESP_OK) s_ready=false;
+    xSemaphoreGive(s_display_lock);
+    return err;
+}
+
+esp_err_t desk_ui_set_focusing(bool focusing)
+{
+    if(!s_ready||!s_display_lock) return ESP_ERR_INVALID_STATE;
+    if(xSemaphoreTake(s_display_lock,pdMS_TO_TICKS(100))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    s_focusing=focusing;
+    const char *current=desk_ui_activity();
+    esp_err_t err=s_ready?ESP_OK:ESP_ERR_INVALID_STATE;
+    if(s_ready && (!strcmp(current,"idle")||!strcmp(current,"focusing")||!strcmp(current,"sleeping"))) {
+        atomic_store(&s_activity,focusing?1:0); s_face_mode=FACE_IDLE;
+        err=render_face(desk_ui_activity());
+        if(err!=ESP_OK) s_ready=false;
     }
     xSemaphoreGive(s_display_lock);
     return err;
@@ -266,8 +330,12 @@ esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds
 #else
     bool idle = true;
 #endif
-    if (idle && s_face_mode != FACE_BUSY) {
-        if ((motion && s_face_mode == FACE_SLEEPING) || (arrival && s_face_mode != FACE_AWAKE))
+    if (idle && s_face_mode != FACE_BUSY && !s_focusing) {
+        if ((motion && s_face_mode == FACE_SLEEPING)
+#if !CONFIG_DESK_COMPANION_ENABLE
+            || (arrival && s_face_mode != FACE_AWAKE)
+#endif
+            )
             target = "awake";
         else if (now - s_last_activity_ms >= (uint64_t)idle_seconds * 1000) {
             if (s_face_mode != FACE_SLEEPING) target = "sleeping";
@@ -282,16 +350,24 @@ esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds
             s_face_mode = strcmp(target, "awake") == 0 ? FACE_AWAKE :
                           strcmp(target, "sleeping") == 0 ? FACE_SLEEPING : FACE_IDLE;
             if (s_face_mode == FACE_AWAKE) s_awake_since_ms = now;
+            atomic_store(&s_activity,s_face_mode==FACE_SLEEPING?2:0);
             ESP_LOGI(TAG, "PRESENCE FACE: %s", target);
         }
     }
     xSemaphoreGive(s_display_lock);
+#if CONFIG_DESK_COMPANION_ENABLE
+    if(err==ESP_OK && target && !strcmp(target,"sleeping")) desk_companion_interrupt();
+#endif
     return err;
 }
 
 static void touch_task(void *unused)
 {
     bool pressed = false;
+#if CONFIG_DESK_COMPANION_ENABLE
+    bool talking=false;
+    int64_t pressed_at=0;
+#endif
     unsigned failures = 0;
     while (true) {
         uint8_t points = 0;
@@ -301,7 +377,15 @@ static void touch_task(void *unused)
             bool now_pressed = (points & 0x0f) > 0;
             if (pressed != now_pressed) {
                 pressed = now_pressed;
-#if CONFIG_DESK_AUDIO_TEST_ENABLE
+#if CONFIG_DESK_COMPANION_ENABLE
+                desk_companion_touch(pressed);
+                if(pressed) pressed_at=esp_timer_get_time()/1000;
+                else {
+                    if(talking) desk_audio_touch(false);
+                    else desk_companion_tap();
+                    talking=false;
+                }
+#elif CONFIG_DESK_AUDIO_TEST_ENABLE
                 desk_audio_touch(pressed);
 #elif CONFIG_DESK_DEVICE_LINK_ENABLE
                 desk_link_touch(pressed);
@@ -313,11 +397,21 @@ static void touch_task(void *unused)
                 }
 #endif
             }
+#if CONFIG_DESK_COMPANION_ENABLE
+            if(pressed&&!talking&&esp_timer_get_time()/1000-pressed_at>=250) {
+                talking=true;
+                desk_companion_event("talk");
+                desk_audio_touch(true);
+            }
+#endif
         } else if (++failures == 1 || failures % 100 == 0) {
             ESP_LOGW(TAG, "Touch read failed: %s", esp_err_to_name(err));
             // Avoid retaining a misleading listening face after the touch device fails.
             if (pressed) {
                 pressed = false;
+#if CONFIG_DESK_COMPANION_ENABLE
+                talking=false;
+#endif
 #if CONFIG_DESK_AUDIO_TEST_ENABLE
                 desk_audio_touch(false);
 #elif CONFIG_DESK_DEVICE_LINK_ENABLE

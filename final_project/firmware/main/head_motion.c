@@ -1,24 +1,35 @@
 // Native SCSCL protocol for the StackChan body's two feedback servos.
 // Reference: official StackChan-BSP (MIT), UART1 TX6/RX7, big-endian SCSCL words.
 #include "head_motion.h"
+#include "companion_policy.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include "desk_ui.h"
 #include "driver/uart.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 
 static const char *TAG = "desk_head";
 static bool s_ready;
+static atomic_uint s_gesture_generation;
+void desk_head_cancel_gesture(void) { atomic_fetch_add(&s_gesture_generation,1); }
+unsigned desk_head_gesture_generation(void) { return atomic_load(&s_gesture_generation); }
 #if CONFIG_DESK_HEAD_ENABLE
 static int s_zero[2];
+static SemaphoreHandle_t s_motion_lock;
+static bool s_cancellable;
+static unsigned s_expected_generation;
+static bool cancelled(void) { return s_cancellable && atomic_load(&s_gesture_generation)!=s_expected_generation; }
 
 static esp_err_t exchange(uint8_t id, uint8_t instruction, const uint8_t *args,
                           size_t count, uint8_t *output, size_t expected)
 {
+    if(cancelled()) return ESP_ERR_INVALID_STATE;
     uint8_t packet[24] = {0xff, 0xff, id, count + 2, instruction};
     if (count > 16) return ESP_ERR_INVALID_ARG;
     memcpy(packet + 5, args, count);
@@ -32,6 +43,7 @@ static esp_err_t exchange(uint8_t id, uint8_t instruction, const uint8_t *args,
     size_t used = 0;
     TickType_t start = xTaskGetTickCount();
     while (xTaskGetTickCount() - start < pdMS_TO_TICKS(200)) {
+        if(cancelled()) return ESP_ERR_INVALID_STATE;
         if (used == sizeof(input)) used = 0;
         int got = uart_read_bytes(UART_NUM_1, input + used, sizeof(input) - used, pdMS_TO_TICKS(10));
         if (got <= 0) continue;
@@ -85,6 +97,8 @@ bool desk_head_enabled(void) { return s_ready; }
 esp_err_t desk_head_start(void)
 {
 #if CONFIG_DESK_HEAD_ENABLE
+    s_motion_lock=xSemaphoreCreateMutex();
+    if(!s_motion_lock) return ESP_ERR_NO_MEM;
     const i2c_device_config_t power_config = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = 0x6f, .scl_speed_hz = 100000};
     i2c_master_dev_handle_t power;
@@ -134,12 +148,9 @@ esp_err_t desk_head_start(void)
     return ESP_OK;
 }
 
-esp_err_t desk_head_move(int yaw, int pitch)
-{
 #if CONFIG_DESK_HEAD_ENABLE
-    if (!s_ready || yaw < -30 || yaw > 30 || pitch < 5 || pitch > 35) return ESP_ERR_INVALID_ARG;
-    int targets[] = {s_zero[0] + yaw * 16 / 5, s_zero[1] + pitch * 16 / 5};
-    if (targets[0] < 0 || targets[0] > 1000 || targets[1] < 0 || targets[1] > 1000) return ESP_ERR_INVALID_ARG;
+static esp_err_t move_raw(const int targets[2], int tolerance)
+{
     int position;
     for (int id = 1; id <= 2; id++) {
         if (read_position(id, &position) != ESP_OK) return ESP_FAIL;
@@ -149,18 +160,72 @@ esp_err_t desk_head_move(int yaw, int pitch)
     if (err == ESP_OK) err = goal(1, targets[0]);
     if (err == ESP_OK) err = goal(2, targets[1]);
     bool reached = false;
-    for (int attempt = 0; attempt < 35 && err == ESP_OK; attempt++) {
-        vTaskDelay(pdMS_TO_TICKS(70));
+    for (int attempt = 0; attempt < 100 && err == ESP_OK; attempt++) {
+        if(cancelled()) { err=ESP_ERR_INVALID_STATE; break; }
+        vTaskDelay(pdMS_TO_TICKS(25));
         int yaw_pos, pitch_pos;
         err = read_position(1, &yaw_pos);
         if (err == ESP_OK) err = read_position(2, &pitch_pos);
-        if (err == ESP_OK && abs(yaw_pos - targets[0]) <= 10 && abs(pitch_pos - targets[1]) <= 10) {
+        if (err == ESP_OK && abs(yaw_pos - targets[0]) <= tolerance && abs(pitch_pos - targets[1]) <= tolerance) {
             reached = true; break;
         }
     }
-    torque(1, false); torque(2, false);
-    ESP_LOGI(TAG, "HEAD MOVE %s: yaw=%d pitch=%d", reached ? "VERIFIED" : "FAILED", yaw, pitch);
     return err == ESP_OK && reached ? ESP_OK : ESP_FAIL;
+}
+
+static void release_head(void)
+{
+    s_cancellable=false;
+    torque(1,false); torque(2,false);
+}
+#endif
+
+esp_err_t desk_head_move(int yaw, int pitch)
+{
+#if CONFIG_DESK_HEAD_ENABLE
+    if (!s_ready || yaw < -30 || yaw > 30 || pitch < 5 || pitch > 35) return ESP_ERR_INVALID_ARG;
+    int targets[] = {s_zero[0] + yaw * 16 / 5, s_zero[1] + pitch * 16 / 5};
+    if (targets[0] < 0 || targets[0] > 1000 || targets[1] < 0 || targets[1] > 1000) return ESP_ERR_INVALID_ARG;
+    desk_head_cancel_gesture();
+    if(xSemaphoreTake(s_motion_lock,pdMS_TO_TICKS(1500))!=pdTRUE) return ESP_ERR_TIMEOUT;
+    s_cancellable=false;
+    esp_err_t err=move_raw(targets,10);
+    release_head();
+    xSemaphoreGive(s_motion_lock);
+    ESP_LOGI(TAG,"HEAD MOVE %s: yaw=%d pitch=%d",err==ESP_OK?"VERIFIED":"FAILED",yaw,pitch);
+    return err;
+#else
+    return ESP_ERR_INVALID_STATE;
+#endif
+}
+
+esp_err_t desk_head_gesture(int yaw_offset, int pitch_offset, unsigned generation)
+{
+#if CONFIG_DESK_HEAD_ENABLE
+    if(!s_ready || yaw_offset < -5 || yaw_offset > 5 || pitch_offset < -5 || pitch_offset > 5 ||
+       generation!=atomic_load(&s_gesture_generation)) return ESP_ERR_INVALID_STATE;
+    if(xSemaphoreTake(s_motion_lock,0)!=pdTRUE) return ESP_ERR_TIMEOUT;
+    s_cancellable=true; s_expected_generation=generation;
+    int base[2], targets[2];
+    esp_err_t err=read_position(1,&base[0]);
+    if(err==ESP_OK) err=read_position(2,&base[1]);
+    if(err==ESP_OK && !desk_gesture_targets(s_zero,base,yaw_offset,pitch_offset,targets)) {
+        ESP_LOGW(TAG,"HEAD GESTURE SKIPPED: starting pose %d/%d is outside permitted band; use requested camera pose 0/15 before testing",base[0],base[1]);
+        err=ESP_ERR_INVALID_ARG;
+    }
+    // Two-degree offsets are smaller than the camera move's ten-tick tolerance.
+    // Use tighter feedback so a small gesture cannot "finish" without moving.
+    if(err==ESP_OK) err=move_raw(targets,2);
+    for(int i=0;i<10 && err==ESP_OK;i++) {
+        if(cancelled()) { err=ESP_ERR_INVALID_STATE; break; }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if(err==ESP_OK && !cancelled()) err=move_raw(base,2);
+    release_head();
+    xSemaphoreGive(s_motion_lock);
+    ESP_LOGI(TAG,"HEAD GESTURE %s: relative yaw=%d pitch=%d; no queued replay",
+             err==ESP_OK?"COMPLETE":"DROPPED/INTERRUPTED",yaw_offset,pitch_offset);
+    return err;
 #else
     return ESP_ERR_INVALID_STATE;
 #endif

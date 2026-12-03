@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "desk_ui.h"
@@ -17,12 +18,13 @@
 #include "freertos/task.h"
 #include "audio_transport.h"
 #include "alarm_link.h"
+#include "desk_companion.h"
 
 #define SAMPLE_RATE 16000
 #define RECORD_SAMPLES (SAMPLE_RATE * 2)
 #define CHUNK_FRAMES 256
 
-typedef enum { AUDIO_STARTING, AUDIO_IDLE, AUDIO_RECORDING, AUDIO_PLAYING, AUDIO_ALARM } audio_state_t;
+typedef enum { AUDIO_STARTING, AUDIO_IDLE, AUDIO_RECORDING, AUDIO_PLAYING, AUDIO_ALARM, AUDIO_INITIATIVE } audio_state_t;
 static const char *TAG = "desk_audio";
 static atomic_bool s_pressed;
 static atomic_int s_state = AUDIO_STARTING;
@@ -30,6 +32,32 @@ static TaskHandle_t s_task;
 static i2s_chan_handle_t s_tx, s_rx;
 static esp_codec_dev_handle_t s_speaker, s_mic;
 static int16_t *s_recording;
+#if CONFIG_DESK_COMPANION_ENABLE
+static int16_t *s_comment_pcm;
+static size_t s_comment_samples;
+#endif
+static atomic_bool s_cancel_comment;
+static bool s_focus_alarm;
+
+bool desk_audio_comment_active(void) { return atomic_load(&s_state)==AUDIO_INITIATIVE; }
+void desk_audio_cancel_comment(void) { atomic_store(&s_cancel_comment,true); }
+
+bool desk_audio_request_comment(int16_t *pcm,size_t samples,unsigned generation)
+{
+#if CONFIG_DESK_COMPANION_ENABLE
+    if(!pcm||!samples||samples>24000*8||!s_task||atomic_load(&s_pressed)||
+        desk_companion_generation()!=generation) return false;
+    atomic_store(&s_cancel_comment,false);
+    int expected=AUDIO_IDLE;
+    if(!atomic_compare_exchange_strong(&s_state,&expected,AUDIO_INITIATIVE)) return false;
+    s_comment_pcm=pcm; s_comment_samples=samples;
+    if(desk_companion_generation()!=generation) atomic_store(&s_cancel_comment,true);
+    xTaskNotifyGive(s_task);
+    return true;
+#else
+    return false;
+#endif
+}
 
 static esp_err_t codec_result(int result, const char *operation)
 {
@@ -241,15 +269,42 @@ static void audio_task(void *unused)
     ESP_LOGI(TAG, "LOCAL AUDIO READY: hold screen and speak; release for playback (max 2 seconds)");
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#if CONFIG_DESK_COMPANION_ENABLE
+        if(atomic_load(&s_state)==AUDIO_INITIATIVE) {
+            esp_err_t err=atomic_load(&s_cancel_comment)?ESP_FAIL:speaker_open(24000);
+            bool opened=err==ESP_OK;
+            if(opened) desk_ui_set_face("speaking");
+            int16_t stereo[CHUNK_FRAMES*2];
+            for(size_t offset=0;offset<s_comment_samples&&err==ESP_OK;offset+=CHUNK_FRAMES) {
+                if(atomic_load(&s_cancel_comment)) { err=ESP_FAIL; break; }
+                size_t frames=s_comment_samples-offset;
+                if(frames>CHUNK_FRAMES) frames=CHUNK_FRAMES;
+                for(size_t i=0;i<frames;i++) stereo[i*2]=stereo[i*2+1]=s_comment_pcm[offset+i];
+                err=write_stereo(stereo,frames);
+            }
+            if(opened) codec_result(esp_codec_dev_close(s_speaker),"Close companion speaker");
+            memset(s_comment_pcm,0,s_comment_samples*sizeof(int16_t));
+            free(s_comment_pcm); s_comment_pcm=NULL; s_comment_samples=0;
+            desk_companion_event(err==ESP_OK?"speech_played":"speech_dropped");
+            desk_ui_set_face("idle");
+            atomic_store(&s_state,AUDIO_IDLE);
+            if(atomic_load(&s_pressed)) {
+                atomic_store(&s_state,AUDIO_RECORDING);
+                xTaskNotifyGive(s_task);
+            }
+            continue;
+        }
+#endif
 #if CONFIG_DESK_AUDIO_ASSISTANT_ENABLE
         if (atomic_load(&s_state) == AUDIO_ALARM) {
             ESP_LOGI(TAG, "ALARM PLAYBACK STARTED");
-            desk_ui_set_face("speaking");
+            desk_ui_set_face("alarm");
             esp_err_t alarm_error = play_alarm();
             desk_ui_set_face(alarm_error == ESP_OK ? "idle" : "error");
             ESP_LOGI(TAG, "ALARM PLAYBACK %s", alarm_error == ESP_OK ? "COMPLETE" : "FAILED");
             desk_alarm_complete(alarm_error == ESP_OK);
             atomic_store(&s_state, AUDIO_IDLE);
+            if(alarm_error==ESP_OK && s_focus_alarm) desk_companion_cue("delighted");
             continue;
         }
 #endif
@@ -292,6 +347,9 @@ static void audio_task(void *unused)
         desk_ui_set_face(err == ESP_OK ? "idle" : "error");
         ESP_LOGI(TAG, "LOCAL AUDIO CYCLE %s", err == ESP_OK ? "COMPLETE" : "FAILED");
         atomic_store(&s_state, AUDIO_IDLE);
+#if CONFIG_DESK_COMPANION_ENABLE
+        if(err!=ESP_OK) desk_companion_cue("confused");
+#endif
     }
 }
 
@@ -365,11 +423,13 @@ bool desk_audio_idle(void)
     return atomic_load(&s_state) == AUDIO_IDLE && !atomic_load(&s_pressed);
 }
 
-bool desk_audio_request_alarm(void)
+bool desk_audio_request_alarm(bool focus_complete)
 {
+    if(desk_audio_comment_active()) { desk_audio_cancel_comment(); return false; }
     int expected = AUDIO_IDLE;
     if (!s_task || atomic_load(&s_pressed) ||
         !atomic_compare_exchange_strong(&s_state, &expected, AUDIO_ALARM)) return false;
+    s_focus_alarm=focus_complete;
     xTaskNotifyGive(s_task);
     return true;
 }

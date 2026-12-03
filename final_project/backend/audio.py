@@ -44,7 +44,7 @@ async def read_pcm(request: Request):
     return pcm
 
 
-def audio_router(require_token, voice_provider=None, timer_store=None, actuators=None, camera=None):
+def audio_router(require_token, voice_provider=None, timer_store=None, actuators=None, camera=None, companion=None):
     router = APIRouter()
     busy = asyncio.Lock()
 
@@ -61,6 +61,8 @@ def audio_router(require_token, voice_provider=None, timer_store=None, actuators
         pcm = await read_pcm(request)
         if len(pcm) < 3200:
             raise HTTPException(422, "Hold the screen for at least 100 ms")
+        if companion is not None:
+            companion.interact()
         if busy.locked():
             raise HTTPException(429, "Assistant is busy; try again after the current reply")
         async with busy:
@@ -68,8 +70,9 @@ def audio_router(require_token, voice_provider=None, timer_store=None, actuators
                 async def generate():
                     if voice_provider:
                         return await voice_provider(pcm)
-                    async with TimerTools(timer_store, actuators=actuators, camera=camera) as tools:
-                        return await openai_reply(pcm, tools=tools)
+                    async with TimerTools(timer_store, actuators=actuators, camera=camera, companion=companion) as tools:
+                        return await openai_reply(pcm, tools=tools,
+                            personality=companion.settings.model_dump() if companion else None)
 
                 reply = await asyncio.wait_for(generate(), timeout=155)
                 if not reply or len(reply) % 2 or len(reply) > MAX_REPLY_BYTES:

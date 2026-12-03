@@ -75,6 +75,33 @@ menu "Desk assistant"
         depends on DESK_AUDIO_ASSISTANT_ENABLE
         default "https://172.28.103.33:8443/actuators"
 
+    config DESK_COMPANION_ENABLE
+        bool "Enable event-driven companion expressions and personality context"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default n
+
+    config DESK_COMPANION_GESTURES_ENABLE
+        bool "Permit small companion head gestures after physical testing"
+        depends on DESK_COMPANION_ENABLE && DESK_HEAD_ENABLE
+        default n
+        help
+            Both this switch and the Pi movement setting must permit gestures.
+            Relative offsets are limited to five degrees, within existing head
+            limits. Touch, alarms and requested head movement interrupt them.
+
+    config DESK_COMPANION_NFC_ENABLE
+        bool "Enable experimental onboard NFC-A tag-presence events"
+        depends on DESK_COMPANION_ENABLE
+        default n
+        help
+            Native I2C ST25R3916 tag-presence input. No card UID, block access,
+            or tag writes. Test with a removable NFC-A tag before binding focus.
+
+    config DESK_PI_COMPANION_URL
+        string "Pi HTTPS companion base URL"
+        depends on DESK_COMPANION_ENABLE
+        default "https://172.28.103.33:8443/companion"
+
     config DESK_PRESENCE_ENABLE
         bool "Enable Unit PIR arrival wake on PORT.C GPIO18 (white)"
         depends on DESK_AUDIO_ASSISTANT_ENABLE

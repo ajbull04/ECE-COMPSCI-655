@@ -7,6 +7,7 @@ It opens no extra listening port and sends no API keys through MCP.
 """
 import json
 import logging
+from typing import Literal
 
 from mcp import Client
 from mcp.server import MCPServer
@@ -15,9 +16,50 @@ logger = logging.getLogger("uvicorn.error")
 
 
 class TimerTools:
-    def __init__(self, store, *, actuators=None, camera=None):
+    def __init__(self, store, *, actuators=None, camera=None, companion=None):
         self.call_id = None
         self.server = MCPServer("Desk assistant tools", log_level="WARNING")
+        if companion is not None:
+            @self.server.tool()
+            async def get_companion_status() -> dict:
+                """Read personality, focus session, quiet hours, and initiative suppression settings."""
+                return companion.status()
+
+            @self.server.tool()
+            async def set_personality(preset: Literal["quiet", "companion", "chatty"]) -> dict:
+                """Change personality only when requested. Quiet never starts unsolicited speech.
+                Companion is warm and occasionally comments. Chatty still respects focus, quiet hours,
+                cooldowns, and dismissal. Explicit alarms and answers are independent of this setting.
+                """
+                companion.interact()
+                return companion.preset(preset)
+
+            @self.server.tool()
+            async def start_focus_session(duration_seconds: int) -> dict:
+                """Start a requested focus session for 1 to 14400 seconds, including an end alarm.
+                Ask for missing duration. Suppresses idle gestures and unsolicited speech while focusing.
+                """
+                return companion.start_focus(duration_seconds, self.call_id)
+
+            @self.server.tool()
+            async def end_focus_session(completed: bool) -> dict:
+                """End a focus session on request. completed=true celebrates; false cancels without celebration.
+                Cancels only this focus session's alarm, never unrelated timers.
+                """
+                return companion.end_focus(completed)
+
+            @self.server.tool()
+            async def show_expression(expression: Literal["curious", "focused", "confused", "delighted", "playful"]) -> dict:
+                """Offer a brief approved expression without changing activity or moving the lamp.
+                Use confused when clarification is needed, playful for an explicit invitation to play.
+                The cue may be dropped if busy or expired; an offer is not hardware confirmation.
+                """
+                return companion.cue(expression)
+
+            @self.server.tool()
+            async def dismiss_companion() -> dict:
+                """Suppress unsolicited speech when the user dismisses the companion. Alarms and requested answers remain enabled."""
+                return companion.dismiss()
 
         @self.server.tool()
         def set_timer(duration_seconds: int) -> dict:
@@ -111,6 +153,10 @@ class TimerTools:
     async def call(self, name, arguments, call_id):
         # Explicit validation before MCP also rejects coerced bool/float/string durations.
         allowed = {"set_timer": {"duration_seconds"}, "list_timers": set(), "cancel_timers": set()}
+        if any(tool["name"] == "get_companion_status" for tool in self.definitions):
+            allowed.update({"get_companion_status": set(), "set_personality": {"preset"},
+                "start_focus_session": {"duration_seconds"}, "end_focus_session": {"completed"},
+                "show_expression": {"expression"}, "dismiss_companion": set()})
         if any(tool["name"] == "set_desk_light" for tool in self.definitions):
             allowed["set_desk_light"] = {"state"}
             allowed["get_motion_status"] = set()
@@ -121,6 +167,15 @@ class TimerTools:
         if name == "set_timer" and (type(arguments["duration_seconds"]) is not int or
                                     not 1 <= arguments["duration_seconds"] <= 86400):
             return {"ok": False, "error": "Timer duration must be 1 to 86400 whole seconds"}
+        if name == "start_focus_session" and (type(arguments["duration_seconds"]) is not int or
+                not 1 <= arguments["duration_seconds"] <= 14400):
+            return {"ok": False, "error": "Focus duration must be 1 to 14400 whole seconds"}
+        if name == "end_focus_session" and type(arguments["completed"]) is not bool:
+            return {"ok": False, "error": "completed must be a boolean"}
+        if name == "set_personality" and arguments["preset"] not in ("quiet", "companion", "chatty"):
+            return {"ok": False, "error": "Unknown personality preset"}
+        if name == "show_expression" and arguments["expression"] not in ("curious", "focused", "confused", "delighted", "playful"):
+            return {"ok": False, "error": "Unknown expression"}
         if name == "set_desk_light" and arguments["state"] not in ("on", "off"):
             return {"ok": False, "error": "Light state must be on or off"}
         if name == "look_at_scene" and (not isinstance(arguments["question"], str) or not 1 <= len(arguments["question"]) <= 500):

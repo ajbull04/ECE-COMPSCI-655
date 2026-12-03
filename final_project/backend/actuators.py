@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from backend.motion import MotionReport, MotionStatus
+from backend.companion import CompanionReport
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -36,18 +37,22 @@ class Actuators:
         self.history = OrderedDict()
         self.queued = asyncio.Event()
         self.motion = MotionStatus(clock=clock)
+        self.companion = None
 
-    def poll(self, enabled, calibrated, camera_enabled=False, head_enabled=False, presence=None):
+    def poll(self, enabled, calibrated, camera_enabled=False, head_enabled=False, presence=None, companion=None):
         self.last_seen = self.clock()
         self.enabled, self.calibrated = enabled, calibrated
         self.camera_enabled, self.head_enabled = camera_enabled, head_enabled
         self.motion.update(presence)
+        context = self.companion.poll(companion) if self.companion is not None and companion is not None else None
+        def response(body):
+            return {**body, "companion": context} if context is not None else body
         command = self.current
         if not command or command.result or command.delivered or self.clock() > command.deadline:
-            return {"command_id": None}
+            return response({"command_id": None})
         command.delivered = True
         logger.info("ACTUATOR DISPATCH: %s id=%s", command.action, command.id)
-        return {"command_id": command.id, "action": command.action, **command.arguments}
+        return response({"command_id": command.id, "action": command.action, **command.arguments})
 
     async def execute(self, action, arguments, call_id):
         if action == "set_desk_light":
@@ -134,6 +139,7 @@ class Capabilities(Message):
     camera_enabled: bool = False
     head_enabled: bool = False
     presence: MotionReport | None = None
+    companion: CompanionReport | None = None
 
 
 class LightRequest(Message):
@@ -159,7 +165,7 @@ def actuator_router(require_token, service):
     @router.post("/actuators/poll")
     async def poll(request: Request, body: Capabilities):
         secure(request)
-        return service.poll(body.servo_enabled, body.calibrated, body.camera_enabled, body.head_enabled, body.presence)
+        return service.poll(body.servo_enabled, body.calibrated, body.camera_enabled, body.head_enabled, body.presence, body.companion)
 
     @router.get("/sensors/motion")
     async def motion_status(request: Request, response: Response):

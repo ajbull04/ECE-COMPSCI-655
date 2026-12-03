@@ -16,7 +16,9 @@
 #include "desk_camera.h"
 #include "head_motion.h"
 #include "desk_presence.h"
+#include "desk_companion.h"
 #include <inttypes.h>
+#include "esp_timer.h"
 
 static const char *TAG = "desk_alarm";
 static atomic_int s_result; // 0=pending, 1=played, -1=playback failed
@@ -103,7 +105,7 @@ static void acknowledge_actuator(char *pending_id, const char *pending_ack)
 
 static void service_actuator(char *pending_id, char *pending_ack)
 {
-    char url[256], body[384];
+    char url[256], body[1024];
     if (pending_id[0]) {
         acknowledge_actuator(pending_id, pending_ack);
         return;
@@ -115,15 +117,21 @@ static void service_actuator(char *pending_id, char *pending_ack)
     char motion_age[32] = "null";
     if (presence_ready && presence.last_motion_age_ms >= 0)
         snprintf(motion_age, sizeof(motion_age), "%" PRId64, presence.last_motion_age_ms);
-    char capabilities[384];
+    char companion[1024]; uint32_t last_event=0;
+    if(desk_companion_payload(companion,sizeof(companion),&last_event)<0) return;
+    char capabilities[1536];
     length = snprintf(capabilities, sizeof(capabilities), "{\"servo_enabled\":%s,\"calibrated\":%s,\"camera_enabled\":%s,\"head_enabled\":%s,"
-             "\"presence\":{\"state\":\"%s\",\"motion\":%s,\"last_motion_age_ms\":%s}}",
+             "\"presence\":{\"state\":\"%s\",\"motion\":%s,\"last_motion_age_ms\":%s},\"companion\":%s}",
              desk_lamp_enabled() ? "true" : "false", desk_lamp_calibrated() ? "true" : "false",
              desk_camera_enabled() ? "true" : "false", desk_head_enabled() ? "true" : "false",
-             presence.state, presence_ready ? (presence.motion ? "true" : "false") : "null", motion_age);
+             presence.state, presence_ready ? (presence.motion ? "true" : "false") : "null", motion_age, companion);
     if (length <= 0 || length >= sizeof(capabilities)) return;
+    int64_t poll_started=esp_timer_get_time()/1000;
     if (request(url, HTTP_METHOD_POST, capabilities, body, sizeof(body)) != ESP_OK) return;
     cJSON *json = cJSON_Parse(body);
+    if(!json) return;
+    desk_companion_ack_events(last_event);
+    desk_companion_context(cJSON_GetObjectItemCaseSensitive(json,"companion"),esp_timer_get_time()/1000-poll_started);
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(json, "command_id");
     const cJSON *action = cJSON_GetObjectItemCaseSensitive(json, "action");
     if (!cJSON_IsString(id) || !valid_id(id->valuestring)) {
@@ -132,6 +140,7 @@ static void service_actuator(char *pending_id, char *pending_ack)
     }
     // Consume each command once. Retry only the resulting ACK, never the motion.
     memcpy(pending_id, id->valuestring, 37);
+    desk_companion_interrupt(); // Requested physical actions preempt decorative gestures.
     esp_err_t result = ESP_ERR_INVALID_ARG;
     const char *error = "bad_command";
     if (cJSON_IsString(action) && strcmp(action->valuestring, "camera_capture") == 0) {
@@ -219,7 +228,8 @@ static void alarm_task(void *unused)
         const cJSON *id = cJSON_GetObjectItemCaseSensitive(json, "alarm_id");
         if (cJSON_IsString(id) && valid_id(id->valuestring)) {
             atomic_store(&s_result, 0);
-            if (desk_audio_request_alarm()) {
+            desk_companion_interrupt();
+            if (desk_audio_request_alarm(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json,"focus_complete")))) {
                 memcpy(pending, id->valuestring, sizeof(pending));
                 ESP_LOGI(TAG, "ALARM RECEIVED: %s", pending);
             }

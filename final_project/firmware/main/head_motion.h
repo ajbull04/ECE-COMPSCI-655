@@ -4,3 +4,6 @@
 esp_err_t desk_head_start(void);
 bool desk_head_enabled(void);
 esp_err_t desk_head_move(int yaw, int pitch);
+void desk_head_cancel_gesture(void);
+unsigned desk_head_gesture_generation(void);
+esp_err_t desk_head_gesture(int yaw_offset, int pitch_offset, unsigned generation);

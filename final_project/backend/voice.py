@@ -65,7 +65,7 @@ def pcm_16_to_24(pcm):
     return struct.pack(f"<{len(output)}h", *output)
 
 
-async def openai_reply(pcm, *, connector=connect, tools=None):
+async def openai_reply(pcm, *, connector=connect, tools=None, text_prompt=None, personality=None):
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
         raise VoiceError("OpenAI is not configured; run scripts/configure_openai.py on the Pi")
@@ -106,6 +106,11 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
                         "Use get_motion_status for recent-movement or last-motion questions if advertised. "
                         "Use its actual reading and age; if not ok, say the sensor data is unavailable. "
                         "PIR motion never identifies anyone or proves occupancy or absence. "
+                        "Use companion tools for requested focus sessions, personality changes, or dismissal. "
+                        "An expression is temporary and does not change activity. Use show_expression with "
+                        "confused when you cannot understand a command; ask the user to repeat it. "
+                        "Prioritize requested action tools over decorative expressions. Never infer the user's "
+                        "mood from camera or microphone. Be warm, not constantly joking. "
                         "If the recording is unclear, ask the user to repeat it."
                     ),
                     "audio": {
@@ -115,15 +120,24 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
                                    "voice": "marin"},
                     },
                 }
+                if personality is not None:
+                    session["instructions"] += (" Validated personality settings: " + json.dumps(personality) +
+                        ". Playfulness controls humor, not willingness to answer. Quiet mode still answers direct requests. "
+                        "If playfulness is below 0.25, do not add unrequested jokes or teasing. "
+                        "Otherwise keep humor occasional and responsive to engagement, never constant.")
                 if tools:
                     session["tools"] = tools.definitions
                     session["tool_choice"] = "auto"
                 await send({"type": "session.update", "session": session})
                 while (await receive()).get("type") != "session.updated":
                     pass
-                await send({"type": "input_audio_buffer.append",
-                            "audio": base64.b64encode(pcm_16_to_24(pcm)).decode("ascii")})
-                await send({"type": "input_audio_buffer.commit"})
+                if text_prompt is None:
+                    await send({"type": "input_audio_buffer.append",
+                                "audio": base64.b64encode(pcm_16_to_24(pcm)).decode("ascii")})
+                    await send({"type": "input_audio_buffer.commit"})
+                else:
+                    await send({"type": "conversation.item.create", "item": {"type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": text_prompt}]}})
                 await send({"type": "response.create", "response": {"output_modalities": ["audio"]}})
                 reply = bytearray()
                 handled_calls = set()

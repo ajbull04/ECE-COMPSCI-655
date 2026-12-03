@@ -16,6 +16,8 @@
 #include "lamp_servo.h"
 #include "head_motion.h"
 #include "desk_presence.h"
+#include "desk_companion.h"
+#include "desk_nfc.h"
 
 static const char *TAG = "desk_assistant";
 
@@ -50,6 +52,10 @@ void app_main(void)
     if (lamp_error != ESP_OK) ESP_LOGE(TAG, "Lamp servo initialization failed: %s", esp_err_to_name(lamp_error));
     esp_err_t head_error = desk_head_start();
     if (head_error != ESP_OK) ESP_LOGE(TAG, "Head unavailable: %s", esp_err_to_name(head_error));
+    esp_err_t companion_error=desk_companion_start();
+    if(companion_error!=ESP_OK) ESP_LOGE(TAG,"Companion unavailable: %s",esp_err_to_name(companion_error));
+    esp_err_t nfc_error=desk_nfc_start();
+    if(nfc_error!=ESP_OK) ESP_LOGW(TAG,"NFC unavailable: %s",esp_err_to_name(nfc_error));
     esp_err_t presence_error = desk_presence_start();
     if (presence_error != ESP_OK) ESP_LOGE(TAG, "PIR unavailable: %s", esp_err_to_name(presence_error));
     if (audio_error == ESP_OK) {

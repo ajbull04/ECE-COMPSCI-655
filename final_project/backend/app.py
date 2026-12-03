@@ -17,6 +17,8 @@ from backend.audio import audio_router
 from backend.camera import Camera, camera_router
 from backend.actuators import Actuators, actuator_router
 from backend.timers import TimerStore, timer_router
+from backend.companion import Companion, companion_router
+from backend.voice import openai_reply
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -62,12 +64,22 @@ class Device:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-def create_app(token: str | None = None, *, voice_provider=None, timer_store=None, actuators=None, camera=None) -> FastAPI:
+def create_app(token: str | None = None, *, voice_provider=None, timer_store=None, actuators=None, camera=None,
+               companion=None, initiative_provider=None) -> FastAPI:
     devices: dict[str, Device] = {}
     timers = timer_store or TimerStore(os.environ.get("DESK_TIMER_DB",
         str(Path(__file__).resolve().parents[1] / ".state/timers.sqlite3")))
     actuator_service = actuators or Actuators()
     camera_service = camera or Camera(actuator_service)
+    async def generate_line(context):
+        return await openai_reply(b"", text_prompt=(
+            "Offer one optional warm desk-companion comment, at most 12 words. "
+            "Do not claim to see, hear, know the user's mood, or have done any action. "
+            "No question requiring a reply, no personal advice, no joke unless playfulness exceeds 0.6. "
+            "Validated context: " + json.dumps(context)))
+    companion_service = companion or Companion(timers, path=timers.path.parent / "companion.json",
+        line_provider=initiative_provider or generate_line)
+    actuator_service.companion = companion_service
     configured_token = token
 
     @asynccontextmanager
@@ -76,7 +88,10 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
         configured_token = configured_token or os.environ.get("DESK_DEVICE_TOKEN")
         if not configured_token or len(configured_token) < 24:
             raise RuntimeError("Set DESK_DEVICE_TOKEN to a random value of at least 24 characters.")
-        yield
+        try:
+            yield
+        finally:
+            await companion_service.close()
         devices.clear()
 
     app = FastAPI(title="Desk Assistant", version="0.1.0", lifespan=lifespan)
@@ -89,10 +104,11 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
         if not authorized(authorization):
             raise HTTPException(401, "Invalid device token")
 
-    app.include_router(audio_router(require_token, voice_provider, timers, actuator_service, camera_service))
-    app.include_router(timer_router(require_token, timers))
+    app.include_router(audio_router(require_token, voice_provider, timers, actuator_service, camera_service, companion_service))
+    app.include_router(timer_router(require_token, timers, companion_service))
     app.include_router(actuator_router(require_token, actuator_service))
     app.include_router(camera_router(require_token, camera_service))
+    app.include_router(companion_router(require_token, companion_service))
 
     async def send_face(device, state):
         # Only one write at a time, including commands sent by HTTP requests.

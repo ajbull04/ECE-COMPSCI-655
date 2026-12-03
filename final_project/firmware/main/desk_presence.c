@@ -1,9 +1,11 @@
 #include "desk_presence.h"
 #include "desk_ui.h"
+#include "desk_companion.h"
 #include "presence_policy.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -53,7 +55,11 @@ static void presence_task(void *unused)
                 ESP_LOGI(TAG, "PIR SIGNAL: %s", policy.motion ? "motion" : "quiet");
                 was_motion = policy.motion;
             }
-            if (arrival) ESP_LOGI(TAG, "MOTION DETECTED: arrival wake; microphone remains push-to-talk");
+            if (arrival) {
+                ESP_LOGI(TAG, "MOTION DETECTED: arrival wake; microphone remains push-to-talk");
+                desk_companion_event("arrival");
+                if(!strcmp(desk_ui_activity(),"sleeping")) desk_companion_cue("curious");
+            }
             esp_err_t err = desk_ui_presence_tick(policy.motion, arrival,
                                                   CONFIG_DESK_PRESENCE_IDLE_SECONDS);
             if (err != ESP_OK) {
