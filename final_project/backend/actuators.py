@@ -10,8 +10,9 @@ import time
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from backend.motion import MotionReport, MotionStatus
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -34,11 +35,13 @@ class Actuators:
         self.current = None
         self.history = OrderedDict()
         self.queued = asyncio.Event()
+        self.motion = MotionStatus(clock=clock)
 
-    def poll(self, enabled, calibrated, camera_enabled=False, head_enabled=False):
+    def poll(self, enabled, calibrated, camera_enabled=False, head_enabled=False, presence=None):
         self.last_seen = self.clock()
         self.enabled, self.calibrated = enabled, calibrated
         self.camera_enabled, self.head_enabled = camera_enabled, head_enabled
+        self.motion.update(presence)
         command = self.current
         if not command or command.result or command.delivered or self.clock() > command.deadline:
             return {"command_id": None}
@@ -130,6 +133,7 @@ class Capabilities(Message):
     calibrated: bool
     camera_enabled: bool = False
     head_enabled: bool = False
+    presence: MotionReport | None = None
 
 
 class LightRequest(Message):
@@ -155,7 +159,13 @@ def actuator_router(require_token, service):
     @router.post("/actuators/poll")
     async def poll(request: Request, body: Capabilities):
         secure(request)
-        return service.poll(body.servo_enabled, body.calibrated, body.camera_enabled, body.head_enabled)
+        return service.poll(body.servo_enabled, body.calibrated, body.camera_enabled, body.head_enabled, body.presence)
+
+    @router.get("/sensors/motion")
+    async def motion_status(request: Request, response: Response):
+        secure(request)
+        response.headers["Cache-Control"] = "no-store"
+        return service.motion.status()
 
     @router.post("/actuators/{command_id}/ack")
     async def acknowledge(command_id: str, request: Request, body: MotionAck):

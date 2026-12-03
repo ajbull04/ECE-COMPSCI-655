@@ -15,6 +15,8 @@
 #include "lamp_servo.h"
 #include "desk_camera.h"
 #include "head_motion.h"
+#include "desk_presence.h"
+#include <inttypes.h>
 
 static const char *TAG = "desk_alarm";
 static atomic_int s_result; // 0=pending, 1=played, -1=playback failed
@@ -108,10 +110,18 @@ static void service_actuator(char *pending_id, char *pending_ack)
     }
     int length = snprintf(url, sizeof(url), "%s/poll", CONFIG_DESK_PI_ACTUATORS_URL);
     if (length <= 0 || length >= sizeof(url)) return;
-    char capabilities[160];
-    snprintf(capabilities, sizeof(capabilities), "{\"servo_enabled\":%s,\"calibrated\":%s,\"camera_enabled\":%s,\"head_enabled\":%s}",
+    desk_presence_snapshot_t presence = desk_presence_snapshot();
+    bool presence_ready = strcmp(presence.state, "ready") == 0;
+    char motion_age[32] = "null";
+    if (presence_ready && presence.last_motion_age_ms >= 0)
+        snprintf(motion_age, sizeof(motion_age), "%" PRId64, presence.last_motion_age_ms);
+    char capabilities[384];
+    length = snprintf(capabilities, sizeof(capabilities), "{\"servo_enabled\":%s,\"calibrated\":%s,\"camera_enabled\":%s,\"head_enabled\":%s,"
+             "\"presence\":{\"state\":\"%s\",\"motion\":%s,\"last_motion_age_ms\":%s}}",
              desk_lamp_enabled() ? "true" : "false", desk_lamp_calibrated() ? "true" : "false",
-             desk_camera_enabled() ? "true" : "false", desk_head_enabled() ? "true" : "false");
+             desk_camera_enabled() ? "true" : "false", desk_head_enabled() ? "true" : "false",
+             presence.state, presence_ready ? (presence.motion ? "true" : "false") : "null", motion_age);
+    if (length <= 0 || length >= sizeof(capabilities)) return;
     if (request(url, HTTP_METHOD_POST, capabilities, body, sizeof(body)) != ESP_OK) return;
     cJSON *json = cJSON_Parse(body);
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(json, "command_id");

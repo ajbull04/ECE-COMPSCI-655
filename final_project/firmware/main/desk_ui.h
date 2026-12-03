@@ -16,3 +16,5 @@ esp_err_t desk_ui_prepare_camera(bool cycle_camera_supply);
 esp_err_t desk_ui_log_port_power(void);
 // Enable the shared Grove/MBUS output for the external servo. No PWM motion.
 esp_err_t desk_ui_enable_port_power(void);
+// Local PIR visual feedback, only while idle; never starts audio capture.
+esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds);

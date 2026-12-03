@@ -75,6 +75,33 @@ menu "Desk assistant"
         depends on DESK_AUDIO_ASSISTANT_ENABLE
         default "https://172.28.103.33:8443/actuators"
 
+    config DESK_PRESENCE_ENABLE
+        bool "Enable Unit PIR arrival wake on PORT.C GPIO18 (white)"
+        depends on DESK_AUDIO_ASSISTANT_ENABLE
+        default n
+        help
+            Wake the face on motion, with debounce and startup settling.
+            This enables shared Grove power. Never starts the microphone,
+            camera, lamp, or head movement automatically.
+
+    config DESK_PRESENCE_WARMUP_SECONDS
+        int "PIR startup settling seconds"
+        depends on DESK_PRESENCE_ENABLE
+        range 10 120
+        default 30
+
+    config DESK_PRESENCE_COOLDOWN_SECONDS
+        int "Minimum time between arrival events"
+        depends on DESK_PRESENCE_ENABLE
+        range 5 600
+        default 30
+
+    config DESK_PRESENCE_IDLE_SECONDS
+        int "Motion/interaction inactivity before sleeping face"
+        depends on DESK_PRESENCE_ENABLE
+        range 10 3600
+        default 120
+
     config DESK_CAMERA_ENABLE
         bool "Enable on-request GC0308 snapshots (requires PSRAM)"
         depends on DESK_AUDIO_ASSISTANT_ENABLE

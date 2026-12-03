@@ -15,6 +15,7 @@
 #include "alarm_link.h"
 #include "lamp_servo.h"
 #include "head_motion.h"
+#include "desk_presence.h"
 
 static const char *TAG = "desk_assistant";
 
@@ -49,6 +50,8 @@ void app_main(void)
     if (lamp_error != ESP_OK) ESP_LOGE(TAG, "Lamp servo initialization failed: %s", esp_err_to_name(lamp_error));
     esp_err_t head_error = desk_head_start();
     if (head_error != ESP_OK) ESP_LOGE(TAG, "Head unavailable: %s", esp_err_to_name(head_error));
+    esp_err_t presence_error = desk_presence_start();
+    if (presence_error != ESP_OK) ESP_LOGE(TAG, "PIR unavailable: %s", esp_err_to_name(presence_error));
     if (audio_error == ESP_OK) {
         ESP_ERROR_CHECK(desk_alarm_start());
     }

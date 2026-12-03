@@ -41,6 +41,19 @@ class TimerTools:
 
         if actuators is not None:
             @self.server.tool()
+            def get_motion_status() -> dict:
+                """Read the latest PIR motion signal and seconds since its last detection.
+
+                Use for questions about recent movement or when motion was last
+                detected. recent_motion_detected covers the last 60 seconds.
+                Data older than 10 seconds is stale; report unavailable readings
+                honestly. PIR cannot identify the user or prove anyone is present
+                or absent, and sitting still may not trigger it. Read-only: this
+                does not activate the camera, microphone, lamp, or head motors.
+                """
+                return actuators.motion.status()
+
+            @self.server.tool()
             async def set_desk_light(state: str) -> dict:
                 """Press the desk lamp switch to on or off, only on user request.
 
@@ -100,6 +113,7 @@ class TimerTools:
         allowed = {"set_timer": {"duration_seconds"}, "list_timers": set(), "cancel_timers": set()}
         if any(tool["name"] == "set_desk_light" for tool in self.definitions):
             allowed["set_desk_light"] = {"state"}
+            allowed["get_motion_status"] = set()
         if any(tool["name"] == "look_at_scene" for tool in self.definitions):
             allowed.update({"look_at_scene": {"question"}, "move_camera": {"yaw", "pitch"}, "find_person": set()})
         if name not in allowed or not isinstance(arguments, dict) or set(arguments) != allowed[name]:

@@ -18,6 +18,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -41,6 +42,9 @@ static uint8_t *s_stripe;
 static SemaphoreHandle_t s_display_lock;
 static SemaphoreHandle_t s_register_lock;
 static atomic_bool s_ready;
+// Protected by s_display_lock, shared with the voice face updates.
+static enum { FACE_IDLE, FACE_AWAKE, FACE_SLEEPING, FACE_BUSY } s_face_mode;
+static uint64_t s_last_activity_ms, s_awake_since_ms;
 
 static esp_err_t read_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t *value)
 {
@@ -186,14 +190,17 @@ static esp_err_t render_face(const char *state)
     bool thinking = strcmp(state, "thinking") == 0;
     bool speaking = strcmp(state, "speaking") == 0;
     bool error = strcmp(state, "error") == 0;
-    const uint16_t ink = error ? 0xf800 : thinking ? 0xf81f :
+    bool sleeping = strcmp(state, "sleeping") == 0;
+    bool awake = strcmp(state, "awake") == 0;
+    const uint16_t ink = sleeping ? 0x2104 : awake ? 0x07e0 : error ? 0xf800 : thinking ? 0xf81f :
                          speaking ? 0xffe0 : listening ? 0x07e0 : 0x07ff;
     for (int top = 0; top < HEIGHT; top += STRIPE_HEIGHT) {
         for (int row = 0; row < STRIPE_HEIGHT; row++) {
             int y = top + row;
             for (int x = 0; x < WIDTH; x++) {
-                bool eye = ellipse(x, y, 105, 95, 17, thinking ? 5 : listening ? 26 : 20) ||
-                           ellipse(x, y, 215, 95, 17, thinking ? 5 : listening ? 26 : 20);
+                int eye_height = sleeping ? 2 : thinking ? 5 : listening || awake ? 26 : 20;
+                bool eye = ellipse(x, y, 105, 95, 17, eye_height) ||
+                           ellipse(x, y, 215, 95, 17, eye_height);
                 if (error) {
                     int dx = abs(x - 105) < abs(x - 215) ? x - 105 : x - 215;
                     int dy = y - 95;
@@ -238,7 +245,45 @@ esp_err_t desk_ui_set_face(const char *state)
         // Don't reuse a DMA buffer whose transfer may still be in flight.
         s_ready = false;
     } else {
+        s_face_mode = strcmp(state, "idle") == 0 ? FACE_IDLE : FACE_BUSY;
+        s_last_activity_ms = esp_timer_get_time() / 1000;
         ESP_LOGI(TAG, "FACE APPLIED: %s", state);
+    }
+    xSemaphoreGive(s_display_lock);
+    return err;
+}
+
+esp_err_t desk_ui_presence_tick(bool motion, bool arrival, unsigned idle_seconds)
+{
+    if (!s_ready || !s_display_lock) return ESP_ERR_INVALID_STATE;
+    // Presence feedback is lower priority than an active voice/display update.
+    if (xSemaphoreTake(s_display_lock, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_OK;
+    uint64_t now = esp_timer_get_time() / 1000;
+    if (motion) s_last_activity_ms = now;
+    const char *target = NULL;
+#if CONFIG_DESK_AUDIO_TEST_ENABLE
+    bool idle = desk_audio_idle();
+#else
+    bool idle = true;
+#endif
+    if (idle && s_face_mode != FACE_BUSY) {
+        if ((motion && s_face_mode == FACE_SLEEPING) || (arrival && s_face_mode != FACE_AWAKE))
+            target = "awake";
+        else if (now - s_last_activity_ms >= (uint64_t)idle_seconds * 1000) {
+            if (s_face_mode != FACE_SLEEPING) target = "sleeping";
+        } else if (s_face_mode == FACE_AWAKE && now - s_awake_since_ms >= 2000)
+            target = "idle";
+    }
+    esp_err_t err = ESP_OK;
+    if (target) {
+        err = s_ready ? render_face(target) : ESP_ERR_INVALID_STATE;
+        if (err != ESP_OK) s_ready = false;
+        else {
+            s_face_mode = strcmp(target, "awake") == 0 ? FACE_AWAKE :
+                          strcmp(target, "sleeping") == 0 ? FACE_SLEEPING : FACE_IDLE;
+            if (s_face_mode == FACE_AWAKE) s_awake_since_ms = now;
+            ESP_LOGI(TAG, "PRESENCE FACE: %s", target);
+        }
     }
     xSemaphoreGive(s_display_lock);
     return err;
@@ -366,6 +411,7 @@ esp_err_t desk_ui_start(void)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_mirror(s_panel, false, false), TAG, "LCD mirror failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true), TAG, "LCD enable failed");
     ESP_RETURN_ON_ERROR(render_face("idle"), TAG, "First frame failed");
+    s_last_activity_ms = esp_timer_get_time() / 1000;
     // AXP2101 DLDO1: 500 mV + 24 * 100 mV = 2.9 V, moderate backlight.
     ESP_RETURN_ON_ERROR(write_reg(s_power, 0x99, 24), TAG, "Backlight voltage failed");
     ESP_RETURN_ON_ERROR(update_reg(s_power, 0x90, 0, 0x80), TAG, "Backlight enable failed");

@@ -103,6 +103,9 @@ async def openai_reply(pcm, *, connector=connect, tools=None):
                         "asked to find the user or a person. Report tool observations, not invented vision. "
                         "Finding one visible person does not identify the user; report ambiguity if multiple "
                         "people are visible. Search is one limited pass, not continuous tracking. "
+                        "Use get_motion_status for recent-movement or last-motion questions if advertised. "
+                        "Use its actual reading and age; if not ok, say the sensor data is unavailable. "
+                        "PIR motion never identifies anyone or proves occupancy or absence. "
                         "If the recording is unclear, ask the user to repeat it."
                     ),
                     "audio": {

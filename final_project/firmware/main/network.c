@@ -35,8 +35,9 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "StackChan IP: " IPSTR, IP2STR(&event->ip_info.ip));
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            ESP_LOGI(TAG, "Wi-Fi link: RSSI=%d dBm, channel=%u; power saving disabled",
-                     ap.rssi, ap.primary);
+            ESP_LOGI(TAG, "Wi-Fi link: RSSI=%d dBm, channel=%u, AP=%02x:%02x:%02x:%02x:%02x:%02x; power saving disabled",
+                     ap.rssi, ap.primary, ap.bssid[0], ap.bssid[1], ap.bssid[2],
+                     ap.bssid[3], ap.bssid[4], ap.bssid[5]);
         }
         desk_tls_start_time_sync();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
@@ -77,6 +78,10 @@ void desk_network_start(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
 
     wifi_config_t config = {0};
+    // Campus SSIDs have many APs. Check all channels and rank candidates by
+    // signal rather than stopping the scan on the first acceptable match.
+    config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     memcpy(config.sta.ssid, CONFIG_DESK_WIFI_SSID, ssid_length);
     memcpy(config.sta.password, CONFIG_DESK_WIFI_PASSWORD, password_length);
     config.sta.threshold.authmode = password_length ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
@@ -88,7 +93,7 @@ void desk_network_start(void)
     // This desk device needs prompt inbound audio and command traffic. Keeping
     // the radio awake also removes AP/modem-sleep buffering from network diagnosis.
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    ESP_LOGI(TAG, "Wi-Fi station started; waiting to connect (password is not logged)");
+    ESP_LOGI(TAG, "Wi-Fi station started; scan all channels and prefer strongest AP (password is not logged)");
 }
 
 bool desk_network_connected(void)
