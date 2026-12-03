@@ -1,5 +1,6 @@
 // External Servo Kit 180 on PORT.B: yellow signal=GPIO9. No Arduino.
 #include "lamp_servo.h"
+#include "desk_ui.h"
 
 #include "driver/ledc.h"
 #include "esp_check.h"
@@ -28,6 +29,9 @@ static esp_err_t move(int angle, int hold_ms)
     uint32_t duty = (pulse_us * 16384UL + 10000) / 20000;
     ESP_RETURN_ON_ERROR(ledc_set_duty(SERVO_MODE, SERVO_CHANNEL, duty), TAG, "Set servo duty failed");
     ESP_RETURN_ON_ERROR(ledc_update_duty(SERVO_MODE, SERVO_CHANNEL), TAG, "Update servo PWM failed");
+    ESP_LOGI(TAG, "SERVO PWM: GPIO9 frequency=%lu Hz pulse=%lu us duty=%lu (driver values, not measured output)",
+             (unsigned long)ledc_get_freq(SERVO_MODE, SERVO_TIMER),
+             (unsigned long)pulse_us, (unsigned long)ledc_get_duty(SERVO_MODE, SERVO_CHANNEL));
     vTaskDelay(pdMS_TO_TICKS(hold_ms));
     return ESP_OK;
 }
@@ -56,11 +60,16 @@ esp_err_t desk_lamp_start(void)
         .timer_sel = SERVO_TIMER, .intr_type = LEDC_INTR_DISABLE, .duty = 0, .hpoint = 0,
     };
     ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "Servo pin configuration failed");
+    // Configure a quiet PWM output before applying power. Don't advertise servo
+    // readiness when the board's external-power setup failed.
+    ESP_RETURN_ON_ERROR(desk_ui_enable_port_power(), TAG, "Grove power enable failed");
     s_ready = true;
     ESP_LOGI(TAG, "SERVO READY: PORT.B GPIO9, 50 Hz, motion bounds %d..%d degrees; calibrated=%s",
              CONFIG_DESK_LAMP_MIN_ANGLE, CONFIG_DESK_LAMP_MAX_ANGLE,
              desk_lamp_calibrated() ? "yes" : "no");
-    ESP_LOGI(TAG, "No boot motion; Grove 5V power routing is left unchanged");
+    ESP_LOGI(TAG, "No boot PWM movement command; shared Grove bus power enabled");
+    esp_err_t power_info = desk_ui_log_port_power();
+    if (power_info != ESP_OK) ESP_LOGW(TAG, "Port power diagnostic unavailable: %s", esp_err_to_name(power_info));
 #else
     ESP_LOGI(TAG, "External lamp servo disabled; enable test mode before calibration");
 #endif
@@ -86,6 +95,8 @@ esp_err_t desk_lamp_test(int angle)
 #if CONFIG_DESK_LAMP_SERVO_ENABLE
     if (!s_ready) return ESP_ERR_INVALID_STATE;
     ESP_LOGI(TAG, "SERVO TEST: requested angle=%d", angle);
+    esp_err_t power_info = desk_ui_log_port_power();
+    if (power_info != ESP_OK) ESP_LOGW(TAG, "Port power diagnostic unavailable: %s", esp_err_to_name(power_info));
     esp_err_t result = release(move(angle, 600));
     ESP_LOGI(TAG, "SERVO TEST %s", result == ESP_OK ? "COMPLETE" : "FAILED");
     return result;

@@ -7,7 +7,14 @@ Keep the servo free of the switch during the first movement test.
 
 The ESP32 uses native ESP-IDF LEDC PWM: 50 Hz, 0.5–2.5 ms pulses, with a
 configurable angle window. No Arduino dependency is introduced. The driver sends
-no movement command at boot. It does not change the board's Grove power routing.
+no PWM movement command at boot. When the external servo is enabled, startup
+explicitly enables the shared Grove/MBUS supply through AW9523 BOOST_EN (P1.7)
+and BUS_OUT_EN (P0.1), preserving unrelated display/audio/camera controls. This
+also powers other devices on the shared bus. The native setup follows
+[M5Unified's CoreS3/StackChan power sequence](https://github.com/m5stack/M5Unified/blob/master/src/utility/Power_Class.inl),
+including bounded precharge pulses and control-register readback. If the bus is
+not already enabled and the AXP2101 does not report a battery, setup refuses to
+change the power route; the assembled StackChan normally has a battery.
 
 ## 1. Sync and restart the Pi backend
 
@@ -68,7 +75,7 @@ should center, move slightly, then return. Each test sends PWM for 600 ms and
 then releases holding torque. The position need not be maintained against load.
 
 Expected serial messages are `SERVO TEST`, `SERVO TEST COMPLETE`, and
-`SERVO ACK SENT`. The Pi CLI should return `"ok": true`. This confirms the
+`DEVICE ACK SENT`. The Pi CLI should return `"ok": true`. This confirms the
 firmware completed the PWM operation; it does not measure the servo's position.
 Confirm the physical movement yourself. The CLI uses the local pairing token
 and verifies the Pi certificate; it makes no OpenAI request.
@@ -84,7 +91,19 @@ If you receive:
 - **ok=true but no movement:** verify signal is GPIO9, ground is shared, and the
   servo has approximately 5 V power. A PWM acknowledgment cannot detect missing
   supply voltage or a reversed replacement adapter. If needed, measure the Grove
-  rail; this firmware leaves power-routing control unchanged.
+  rail. Expect `PORT POWER ENABLED` at startup. A power-initialization error
+  prevents the firmware from reporting the external servo ready.
+
+Without a meter, inspect `PORT POWER CONTROLS`, `PORT POWER REGISTERS`, and
+`SERVO PWM` in the serial monitor after a test. These read the AW9523 power
+control latches/directions/modes and LEDC settings, not physical voltage or
+movement. `bus_output=not-enabled` or `boost_output=not-enabled` is a clue to
+investigate board power routing; it does not prove that the port has zero volts.
+The diagnostic itself does not switch bus power; the servo startup now enables
+the supply explicitly. Compare these readings before changing wiring that
+previously worked. With both controls verified, the diagnostic should report
+`bus_output=enabled boost_output=enabled`. This is register verification, not a
+measurement of supply voltage under load.
 
 If the servo buzzes against a stop or the robot resets, disconnect servo power
 and resolve the mechanical load/power issue before continuing. Do not manually

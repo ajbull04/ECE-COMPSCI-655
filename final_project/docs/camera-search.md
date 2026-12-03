@@ -188,7 +188,12 @@ fallbacks are used otherwise. No factory calibration is overwritten.
 The GC0308 doesn't produce JPEG directly. The robot uploads a bounded raw
 320×240 RGB565 frame over authenticated HTTPS. The Pi converts it to JPEG for
 viewing and AI input. Captures are tied to a pending command ID and its deadline;
-old or unsolicited uploads are rejected. Camera capture is deinitialized after
+old or unsolicited uploads are rejected. Camera startup explicitly enables the
+CoreS3 camera-related ALDO3/BLDO1/BLDO2 rails, preserving other enables and
+auxiliary voltage settings. If sensor detection fails, one camera-only ALDO3
+power/reset recovery is attempted before capture; no head command is repeated.
+`CAMERA POWER` logs supply-register readbacks and the 0x21 I2C probe result.
+`DEVICE COMMAND` logs identify whether a failed action was camera capture or motion. Camera capture is deinitialized after
 each snapshot, leaving no application video stream running while idle.
 
 The application holds frames transiently in RAM and does not automatically save
@@ -223,6 +228,7 @@ verify them in the order above before relying on the feature.
 
 Sources: [CoreS3 camera pin map](https://docs.m5stack.com/en/core/CoreS3),
 [StackChan hardware](https://docs.m5stack.com/en/StackChan),
+[Espressif CoreS3 camera supply enables](https://github.com/espressif/esp-bsp/blob/master/bsp/m5stack_core_s3/src/bsp_feature_en.c),
 [official StackChan-BSP](https://github.com/m5stack/StackChan-BSP) at
 `e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0`,
 [Espressif camera driver](https://github.com/espressif/esp32-camera) at

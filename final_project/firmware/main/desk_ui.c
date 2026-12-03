@@ -17,6 +17,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -38,6 +39,7 @@ static esp_lcd_panel_handle_t s_panel;
 static SemaphoreHandle_t s_draw_done;
 static uint8_t *s_stripe;
 static SemaphoreHandle_t s_display_lock;
+static SemaphoreHandle_t s_register_lock;
 static atomic_bool s_ready;
 
 static esp_err_t read_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t *value)
@@ -53,9 +55,13 @@ static esp_err_t write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t 
 
 static esp_err_t update_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t clear, uint8_t set)
 {
+    if (!s_register_lock || xSemaphoreTakeRecursive(s_register_lock, pdMS_TO_TICKS(1000)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
     uint8_t value;
-    ESP_RETURN_ON_ERROR(read_reg(device, reg, &value), TAG, "I2C register read failed");
-    return write_reg(device, reg, (value & ~clear) | set);
+    esp_err_t err = read_reg(device, reg, &value);
+    if (err == ESP_OK) err = write_reg(device, reg, (value & ~clear) | set);
+    xSemaphoreGiveRecursive(s_register_lock);
+    return err;
 }
 
 static esp_err_t add_device(uint8_t address, i2c_master_dev_handle_t *handle)
@@ -66,6 +72,99 @@ static esp_err_t add_device(uint8_t address, i2c_master_dev_handle_t *handle)
         .scl_speed_hz = 100000,
     };
     return i2c_master_bus_add_device(s_bus, &config, handle);
+}
+
+esp_err_t desk_ui_log_port_power(void)
+{
+    if (!s_expander || !s_power) return ESP_ERR_INVALID_STATE;
+    uint8_t p0, p1, dir0, dir1, mode0, mode1, status;
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x02, &p0), TAG, "Port P0 read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x03, &p1), TAG, "Port P1 read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x04, &dir0), TAG, "Port P0 direction read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x05, &dir1), TAG, "Port P1 direction read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x12, &mode0), TAG, "Port P0 mode read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x13, &mode1), TAG, "Port P1 mode read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x00, &status), TAG, "Power status read failed");
+    // M5Stack CoreS3/StackChan: AW9523 P0.1=BUS_OUT_EN, P1.7=BOOST_EN.
+    // Direction bit 0 is output; LEDMODE bit 1 selects GPIO. Read only: changing
+    // BUS_OUT_EN can change the board's power-input/output routing.
+    bool bus_output = (p0 & 0x02) && !(dir0 & 0x02) && (mode0 & 0x02);
+    bool boost_output = (p1 & 0x80) && !(dir1 & 0x80) && (mode1 & 0x80);
+    ESP_LOGI(TAG, "PORT POWER CONTROLS: bus_output=%s boost_output=%s (not measured voltage)",
+             bus_output ? "enabled" : "not-enabled", boost_output ? "enabled" : "not-enabled");
+    ESP_LOGI(TAG, "PORT POWER REGISTERS: P0=%02x P1=%02x DIR0=%02x DIR1=%02x MODE0=%02x MODE1=%02x PMIC_STATUS=%02x",
+             p0, p1, dir0, dir1, mode0, mode1, status);
+    return ESP_OK;
+}
+
+static esp_err_t enable_port_power_locked(void)
+{
+    uint8_t status, p0, dir0, mode0;
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x00, &status), TAG, "Power status read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x02, &p0), TAG, "Bus output read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x04, &dir0), TAG, "Bus direction read failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x12, &mode0), TAG, "Bus mode read failed");
+    bool bus_already_on = (p0 & 0x02) && !(dir0 & 0x02) && (mode0 & 0x02);
+    // AXP2101 status bit 3 reports battery presence. Do not change an unknown
+    // power-input path on a battery-less board. This assembled StackChan has a
+    // battery; still check it instead of assuming the supply topology.
+    if (!bus_already_on && !(status & 0x08)) {
+        ESP_LOGE(TAG, "PORT POWER REFUSED: battery not detected; leave bus routing unchanged");
+        return ESP_ERR_INVALID_STATE;
+    }
+    // Native translation of M5Unified CoreS3/StackChan external-output setup:
+    // BOOST_EN P1.7 first, then BUS_OUT_EN P0.1, preserving all other bits.
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x03, 0, 0x80), TAG, "Boost latch enable failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x13, 0, 0x80), TAG, "Boost GPIO mode failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x05, 0x80, 0), TAG, "Boost output direction failed");
+    if (!bus_already_on) {
+        // Start low before changing pin mode/direction. Precharge with bounded
+        // pulses to limit inrush, following M5Unified's CoreS3 bus sequence.
+        ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x02, 0x02, 0), TAG, "Bus initial latch failed");
+        ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x12, 0, 0x02), TAG, "Bus GPIO mode failed");
+        ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x04, 0x02, 0), TAG, "Bus output direction failed");
+        ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x02, &p0), TAG, "Bus precharge latch read failed");
+        uint8_t port0_off = p0 & ~0x02;
+        for (int i = 0; i < 8; ++i) {
+            // The register mutex holds other read/modify/write operations out;
+            // use single writes here so reads don't lengthen each on-pulse.
+            esp_err_t err = write_reg(s_expander, 0x02, port0_off | 0x02);
+            if (err == ESP_OK) {
+                esp_rom_delay_us(i * 16);
+                err = write_reg(s_expander, 0x02, port0_off);
+            }
+            if (err != ESP_OK) {
+                // Stop after any uncertain write. Do not claim power or motion
+                // success, or blindly change the boost/input route on failure.
+                ESP_LOGE(TAG, "PORT POWER: precharge write failed; output state unknown");
+                return err;
+            }
+            esp_rom_delay_us(1000);
+        }
+        ESP_RETURN_ON_ERROR(write_reg(s_expander, 0x02, port0_off | 0x02), TAG, "Bus final enable failed");
+    }
+    uint8_t p1, dir1, mode1;
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x02, &p0), TAG, "Bus latch verification failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x03, &p1), TAG, "Boost latch verification failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x04, &dir0), TAG, "Bus direction verification failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x05, &dir1), TAG, "Boost direction verification failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x12, &mode0), TAG, "Bus mode verification failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_expander, 0x13, &mode1), TAG, "Boost mode verification failed");
+    if (!(p0 & 0x02) || !(p1 & 0x80) || (dir0 & 0x02) || (dir1 & 0x80) ||
+        !(mode0 & 0x02) || !(mode1 & 0x80)) return ESP_ERR_INVALID_STATE;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ESP_LOGI(TAG, "PORT POWER ENABLED: bus and boost controls verified; voltage not measured");
+    return ESP_OK;
+}
+
+esp_err_t desk_ui_enable_port_power(void)
+{
+    if (!s_expander || !s_power || !s_register_lock) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTakeRecursive(s_register_lock, pdMS_TO_TICKS(1000)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    esp_err_t err = enable_port_power_locked();
+    xSemaphoreGiveRecursive(s_register_lock);
+    return err;
 }
 
 static bool draw_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *context)
@@ -192,6 +291,8 @@ static void touch_task(void *unused)
 
 esp_err_t desk_ui_start(void)
 {
+    s_register_lock = xSemaphoreCreateRecursiveMutex();
+    if (!s_register_lock) return ESP_ERR_NO_MEM;
     const i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = GPIO_NUM_12,
@@ -288,18 +389,33 @@ i2c_master_bus_handle_t desk_ui_i2c_bus(void)
     return s_bus;
 }
 
-esp_err_t desk_ui_prepare_camera(void)
+esp_err_t desk_ui_prepare_camera(bool cycle_camera_supply)
 {
     if (!s_bus || !s_power || !s_expander) return ESP_ERR_INVALID_STATE;
-    // Official CoreS3: ALDO3=3.3V; camera reset=AW9523 P1.0.
-    ESP_RETURN_ON_ERROR(write_reg(s_power, 0x94, 28), TAG, "Camera supply voltage failed");
-    ESP_RETURN_ON_ERROR(update_reg(s_power, 0x90, 0, 0x04), TAG, "Camera supply enable failed");
+    // Official Espressif CoreS3 BSP enables BLDO1 + BLDO2 + ALDO3 (mask 0x34).
+    // Retain other rail enables and the existing auxiliary voltage settings.
+    // Camera reset/enable is AW9523 P1.0; don't change LCD/touch/audio outputs.
     ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x13, 0, 0x01), TAG, "Camera GPIO mode failed");
     ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x03, 0x01, 0), TAG, "Camera reset low failed");
     ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x05, 0x01, 0), TAG, "Camera output mode failed");
+    if (cycle_camera_supply) {
+        // Only cycle ALDO3. BLDO1/2 may supply other board circuitry.
+        ESP_RETURN_ON_ERROR(update_reg(s_power, 0x90, 0x04, 0), TAG, "Camera supply off failed");
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_RETURN_ON_ERROR(write_reg(s_power, 0x94, 28), TAG, "Camera supply voltage failed");
+    ESP_RETURN_ON_ERROR(update_reg(s_power, 0x90, 0, 0x34), TAG, "Camera rail enables failed");
     vTaskDelay(pdMS_TO_TICKS(20));
     ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x03, 0, 0x01), TAG, "Camera reset release failed");
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(150));
+    uint8_t enabled, aldo3, bldo1, bldo2;
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x90, &enabled), TAG, "Camera enable readback failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x94, &aldo3), TAG, "Camera ALDO3 readback failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x96, &bldo1), TAG, "Camera BLDO1 readback failed");
+    ESP_RETURN_ON_ERROR(read_reg(s_power, 0x97, &bldo2), TAG, "Camera BLDO2 readback failed");
+    esp_err_t probe = i2c_master_probe(s_bus, 0x21, I2C_TIMEOUT_MS);
+    ESP_LOGI(TAG, "CAMERA POWER: enable=0x%02x ALDO3=0x%02x BLDO1=0x%02x BLDO2=0x%02x; I2C 0x21=%s",
+             enabled, aldo3, bldo1, bldo2, esp_err_to_name(probe));
     return ESP_OK;
 }
 

@@ -25,7 +25,7 @@ esp_err_t desk_camera_upload(const char *command_id)
 {
 #if CONFIG_DESK_CAMERA_ENABLE
     if (!desk_camera_enabled()) return ESP_ERR_NO_MEM;
-    esp_err_t err = desk_ui_prepare_camera();
+    esp_err_t err = desk_ui_prepare_camera(false);
     if (err != ESP_OK) return err;
     const camera_config_t camera = {
         .pin_pwdn = -1, .pin_reset = -1, .pin_xclk = -1,
@@ -39,6 +39,15 @@ esp_err_t desk_camera_upload(const char *command_id)
         .grab_mode = CAMERA_GRAB_WHEN_EMPTY,
     };
     err = esp_camera_init(&camera);
+    if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_CAMERA_NOT_DETECTED) {
+        // esp_camera_init already deinitializes on a failed sensor probe.
+        // Retry detection once, before capturing/uploading, without repeating any
+        // head/lamp motion or starting another cloud request.
+        ESP_LOGW(TAG, "Camera detection failed (%s); one camera-only supply/reset recovery",
+                 esp_err_to_name(err));
+        err = desk_ui_prepare_camera(true);
+        if (err == ESP_OK) err = esp_camera_init(&camera);
+    }
     if (err != ESP_OK) return err;
     sensor_t *sensor = esp_camera_sensor_get();
     if (sensor) {

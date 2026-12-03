@@ -93,7 +93,7 @@ static void acknowledge_actuator(char *pending_id, const char *pending_ack)
     if (length <= 0 || length >= sizeof(url)) return;
     esp_err_t result = request(url, HTTP_METHOD_POST, pending_ack, body, sizeof(body));
     if (result == ESP_OK || result == ESP_ERR_NOT_FOUND) {
-        ESP_LOGI(TAG, "SERVO ACK %s: %s; motion will not be replayed",
+        ESP_LOGI(TAG, "DEVICE ACK %s: %s; command will not be replayed",
                  result == ESP_OK ? "SENT" : "NO LONGER KNOWN BY PI", pending_id);
         pending_id[0] = '\0';
     }
@@ -158,7 +158,8 @@ static void service_actuator(char *pending_id, char *pending_ack)
     }
     snprintf(pending_ack, 96, "{\"status\":\"%s\",\"error\":\"%s\"}",
              result == ESP_OK ? "ok" : "error", result == ESP_OK ? "none" : error);
-    ESP_LOGI(TAG, "SERVO COMMAND %s: %s", result == ESP_OK ? "COMPLETE" : "FAILED", pending_id);
+    ESP_LOGI(TAG, "DEVICE COMMAND %s: action=%s id=%s", result == ESP_OK ? "COMPLETE" : "FAILED",
+             cJSON_IsString(action) ? action->valuestring : "invalid", pending_id);
     cJSON_Delete(json);
     acknowledge_actuator(pending_id, pending_ack);
 }
