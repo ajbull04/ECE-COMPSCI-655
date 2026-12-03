@@ -6,7 +6,7 @@ The working voice loop now has its first real actions:
 - “How much time is left?” → `list_timers()`.
 - “Cancel all timers” → `cancel_timers()`.
 
-Keep phrases short: microphone capture still has a two-second limit. If a
+Keep phrases short: microphone capture allows up to ten seconds with PSRAM (two in legacy builds). If a
 duration is unclear, the assistant is instructed to ask rather than invent one.
 An individual-timer cancellation request should prompt clarification; this
 milestone's cancellation tool cancels **all** active timers.

@@ -1,4 +1,5 @@
 #include "audio_transport.h"
+#include "audio_limits.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ static const char *TAG = "desk_audio_net";
 #if CONFIG_DESK_AUDIO_ECHO_ENABLE
 esp_err_t desk_audio_echo(int16_t *pcm, size_t samples)
 {
-    if (!pcm || !samples || samples > 32000 || !desk_network_connected()) {
+    if (!pcm || !samples || samples > DESK_RECORD_SAMPLES || !desk_network_connected()) {
         ESP_LOGW(TAG, "Audio upload needs a non-empty clip and connected Wi-Fi");
         return ESP_ERR_INVALID_STATE;
     }
@@ -104,7 +105,7 @@ cleanup:
 esp_err_t desk_audio_assistant(const int16_t *pcm, size_t samples,
                               desk_audio_begin_fn begin, desk_audio_write_fn write)
 {
-    if (!pcm || samples < 1600 || samples > 32000 || !desk_network_connected() ||
+    if (!pcm || samples < 1600 || samples > DESK_RECORD_SAMPLES || !desk_network_connected() ||
         !desk_tls_certificate() || !desk_tls_clock_ready() ||
         strncmp(CONFIG_DESK_PI_AUDIO_ASSISTANT_URL, "https://", 8) != 0) {
         ESP_LOGE(TAG, "AI voice needs a 100 ms clip, Wi-Fi, and paired HTTPS");

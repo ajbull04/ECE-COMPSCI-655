@@ -137,7 +137,7 @@ def test_voice_route_returns_variable_length_reply_and_requires_https():
     with TestClient(create_app(TOKEN, voice_provider=fake), base_url="https://testserver") as client:
         response = client.post("/audio/assistant", headers=HEADERS, content=b"\0" * 64000)
         assert response.status_code == 200
-        assert len(response.content) == 240000  # Much larger than ESP32 recording buffer
+        assert len(response.content) == 240000  # Reply length is independent of recording length
         assert response.headers["x-audio-format"] == "pcm_s16le_24000_mono"
         assert response.headers["cache-control"] == "no-store"
         assert client.post("/audio/assistant", content=b"\0" * 3200).status_code == 401

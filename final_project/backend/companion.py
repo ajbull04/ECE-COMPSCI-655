@@ -36,14 +36,24 @@ class Settings(Message):
     timezone: str = Field(default="America/New_York", max_length=64)
     idle_gestures: StrictBool = True
     movement: StrictBool = False
+    face_before_speech: StrictBool = True
+    camera_yaw_sign: StrictInt = Field(default=1, ge=-1, le=1)
+    camera_pitch_sign: StrictInt = Field(default=1, ge=-1, le=1)
     wide_looks: StrictBool = False
     look_angle: StrictInt = Field(default=45, ge=10, le=75)
     leds: StrictBool = True
+    arrival_routine: StrictBool = True
+    arrival_cooldown_seconds: StrictInt = Field(default=600,ge=60,le=86400)
+    focus_phone_checks: StrictBool = False
+    focus_check_seconds: StrictInt = Field(default=120,ge=30,le=900)
+    phone_warning_cooldown_seconds: StrictInt = Field(default=300,ge=60,le=3600)
     nfc_action: Literal["curious", "toggle_focus"] = "curious"
     nfc_focus_seconds: StrictInt = Field(default=1500, ge=1, le=14400)
 
     @model_validator(mode="after")
     def valid_zone(self):
+        if self.camera_yaw_sign not in (-1,1) or self.camera_pitch_sign not in (-1,1):
+            raise ValueError("Camera axis signs must be -1 or 1")
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError):
@@ -79,6 +89,11 @@ class Companion:
         self.timers, self.clock, self.random_value = timers, clock, random_value
         self.path = Path(path) if path else None
         self.line_provider = line_provider
+        self.routines=None
+        self.last_delivery_kind=None
+        self.attention_provider = None
+        self.camera_busy = lambda: False
+        self.seeking = self.orienting = False
         self.settings = Settings()
         self.focus = None
         self.focus_timer_ids = []
@@ -137,6 +152,8 @@ class Companion:
         return start <= hour < end if start < end else hour >= start or hour < end
 
     def invalidate(self):
+        if self.routines: self.routines.cancel()
+        self.seeking=False
         self.revision += 1
         self.comment = None
         if self.generating:
@@ -149,6 +166,7 @@ class Companion:
             self.demo_until = self.clock()+600 if updated.activity_level == "demo" else 0
             self.misses = 0
         self.settings = updated
+        if self.routines: self.routines.next_check=self.clock()+updated.focus_check_seconds
         self.invalidate()
         self.pending_cue = None
         self.save()
@@ -250,7 +268,8 @@ class Companion:
         self.expire()
         fresh = self.last_seen > 0 and 0 <= self.clock()-self.last_seen <= 10
         return {"ok": True, "settings": self.settings.model_dump(), **self.focus_status(),
-                "device_connected": fresh, "device_activity": self.activity if fresh else None,
+                "routines":self.routines.last_result if self.routines else None,
+                "device_connected": fresh, "finding_person": self.seeking or self.orienting or self.camera_busy(), "device_activity": self.activity if fresh else None,
                 "device_capabilities": self.capabilities if fresh else None,
                 "quiet_now": self.quiet(), "missed_initiatives": self.misses,
                 "demo_remaining_seconds": max(0,round(self.demo_until-self.clock())) if self.settings.activity_level=="demo" else 0,
@@ -276,7 +295,7 @@ class Companion:
     def consider_speech(self):
         # Called only for a fresh locally scheduled opportunity, never by status
         # polling. Most opportunities do nothing. No provider call precedes this gate.
-        if not self.line_provider or self.generating or self.comment or not self.speech_eligible():
+        if not self.line_provider or self.generating or self.comment or (self.routines and self.routines.busy) or not self.speech_eligible():
             return
         chance_scale = {"normal": 0.2, "lively": 0.6, "demo": 1.0}[self.settings.activity_level]
         if self.random_value() >= self.settings.talkativeness * chance_scale:
@@ -290,6 +309,18 @@ class Companion:
         try:
             context = {"preset": self.settings.preset, "playfulness": self.settings.playfulness,
                        "seconds_since_interaction": round(moment - self.last_interaction)}
+            if self.settings.face_before_speech and self.attention_provider:
+                if not self.settings.movement:
+                    return # Automatic head movement requires the companion motion permission.
+                self.seeking=True
+                result=await self.attention_provider(initiative=True,
+                    valid=lambda: self.revision==revision and self.speech_eligible(reserved=True))
+                if not result.get("centered"):
+                    logger.info("COMPANION COMMENT DROPPED: person not confirmed centered")
+                    return
+            if self.revision!=revision or not self.speech_eligible(reserved=True):
+                return
+            moment=self.clock() # The speech moment begins after finding and centering.
             pcm = await asyncio.wait_for(self.line_provider(context), timeout=8)
             if (self.revision == revision and self.clock() - moment <= 8 and self.speech_eligible(reserved=True)
                     and isinstance(pcm, bytes) and 0 < len(pcm) <= 24000 * 2 * 8 and len(pcm) % 2 == 0):
@@ -301,11 +332,14 @@ class Companion:
         finally:
             if self.revision == revision:
                 self.generating = None
+                self.seeking=False
+                self.last_attempt=self.clock()
+                self.save()
 
     def poll(self, report):
         self.last_seen, self.activity = self.clock(), report.activity
         self.capabilities = {key: getattr(report, key) for key in ("leds_available", "gestures_available", "nfc_available")}
-        if self.activity != "idle":
+        if self.activity not in ("idle","focusing"):
             self.invalidate() # A busy moment drops optional comments, never queues them for later.
         self.expire()
         for event in report.events:
@@ -322,11 +356,14 @@ class Companion:
                 self.interact()
                 if event.name == "nfc" and self.settings.nfc_action == "toggle_focus":
                     self.end_focus() if self.focus else self.start_focus(self.settings.nfc_focus_seconds, f"nfc:{key}")
+            elif event.name == "arrival" and self.routines:
+                self.routines.arrival(f"{report.boot_id}:{event.seq}")
             elif event.name == "dismiss":
                 self.dismiss()
             elif event.name == "speech_played":
                 self.last_speech = self.clock()-event.age_ms/1000
-                self.awaiting_until = self.last_speech + 30 if self.last_interaction < self.last_speech else 0
+                self.awaiting_until = self.last_speech + 30 if self.last_delivery_kind is None and self.last_interaction < self.last_speech else 0
+                self.last_delivery_kind=None
                 self.comment = None
                 self.save()
             elif event.name == "speech_dropped":
@@ -338,8 +375,10 @@ class Companion:
                   "quiet": self.quiet(), "focusing": self.focus is not None,
                   "idle_gestures": self.settings.idle_gestures, "movement": self.settings.movement,
                   "wide_looks": self.settings.wide_looks, "look_angle": self.settings.look_angle,
-                  "leds": self.settings.leds, "unsolicited_speech": self.settings.preset != "quiet" and
-                    self.settings.talkativeness > 0 and not self.focus and not self.quiet(),
+                  "attention_busy": self.seeking or self.orienting or self.comment is not None or self.camera_busy() or bool(self.routines and self.routines.busy),
+                  "leds": self.settings.leds, "unsolicited_speech": self.settings.preset != "quiet" and not self.quiet() and
+                    self.clock()>=self.suppressed_until and ((self.settings.talkativeness>0 and not self.focus)
+                    or bool(self.focus and self.settings.focus_phone_checks) or bool(not self.focus and self.settings.arrival_routine)),
                   "recent_interaction_seconds": max(0, round(self.clock()-self.last_interaction)) if self.last_interaction else None,
                   "cue": None, "comment_id": None, "comment_ttl_ms": 0}
         if self.pending_cue:
@@ -352,21 +391,37 @@ class Companion:
                 self.pending_cue = None
             else:
                 self.pending_cue = None # Alarms preempt and drop decorative cues.
-        if self.comment and not self.comment["delivered"] and self.speech_eligible(reserved=True):
+        if self.comment and not self.comment["delivered"] and self.comment_eligible():
             result["comment_id"] = self.comment["id"]
             result["comment_ttl_ms"] = max(0,round((self.comment["expires"]-self.clock())*1000))
             self.comment["delivered"] = True
+        if self.routines: self.routines.tick()
         return result
 
     def take_comment(self, comment_id):
         self.expire()
-        if not self.comment or self.comment["id"] != comment_id or not self.comment["delivered"] or not self.speech_eligible(reserved=True):
+        if not self.comment or self.comment["id"] != comment_id or not self.comment["delivered"] or not self.comment_eligible():
             return None
         pcm = self.comment["pcm"]
+        self.last_delivery_kind=self.comment.get("kind")
         self.comment = None  # No replay after a successful fetch or connection loss.
         return pcm
 
+    def comment_eligible(self):
+        kind=self.comment.get("kind") if self.comment else None
+        return self.routines.allowed(kind) if kind and self.routines else self.speech_eligible(reserved=True)
+
+    async def offer_notice(self,text,kind,valid):
+        if not self.line_provider or self.comment or self.generating or not valid(): return False
+        moment=self.clock()
+        pcm=await asyncio.wait_for(self.line_provider({"kind":kind,"text":text}),8)
+        if (not valid() or self.clock()-moment>8 or not isinstance(pcm,bytes) or not 0<len(pcm)<=24000*2*8 or len(pcm)%2):
+            return False
+        self.comment={"id":str(uuid4()),"pcm":pcm,"expires":self.clock()+8,"delivered":False,"kind":kind}
+        return True
+
     async def close(self):
+        if self.routines: await self.routines.close()
         if self.generating:
             task = self.generating
             self.invalidate()
@@ -416,6 +471,11 @@ def companion_router(require_token, service):
     async def end_focus(action: Literal["finish", "cancel"], request: Request):
         secure(request)
         return service.end_focus(action == "finish")
+
+    @router.post("/companion/check-focus")
+    async def check_focus(request:Request):
+        secure(request)
+        return service.routines.check_now() if service.routines else {"ok":False,"error":"Focus checks unavailable"}
 
     @router.post("/companion/dismiss")
     async def dismiss(request: Request):

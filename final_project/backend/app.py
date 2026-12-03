@@ -19,6 +19,8 @@ from backend.actuators import Actuators, actuator_router
 from backend.timers import TimerStore, timer_router
 from backend.companion import Companion, companion_router
 from backend.voice import openai_reply
+from backend.tasks import TaskStore, task_router
+from backend.routines import Routines
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -71,7 +73,10 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
         str(Path(__file__).resolve().parents[1] / ".state/timers.sqlite3")))
     actuator_service = actuators or Actuators()
     camera_service = camera or Camera(actuator_service)
+    task_store=TaskStore(timers.path.parent / "tasks.sqlite3")
     async def generate_line(context):
+        if context.get("kind") in ("arrival","phone"):
+            return await openai_reply(b"",text_prompt="Say exactly this sentence in English, without adding anything: "+json.dumps(context["text"]))
         return await openai_reply(b"", text_prompt=(
             "Offer one optional warm desk-companion comment, at most 12 words. "
             "Do not claim to see, hear, know the user's mood, or have done any action. "
@@ -79,6 +84,28 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
             "Validated context: " + json.dumps(context)))
     companion_service = companion or Companion(timers, path=timers.path.parent / "companion.json",
         line_provider=initiative_provider or generate_line)
+    async def orient_to_person(*, initiative=False, valid=lambda: True, budget=None, force=False, target="face"):
+        if not force and not companion_service.settings.face_before_speech:
+            return {"ok":True,"centered":False,"disabled":True}
+        if not initiative and camera_service.clock()-camera_service.last_centered_at<=5:
+            return {"ok":True,"centered":True,"recent":True}
+        if camera_service.attention_lock.locked():
+            return {"ok":False,"centered":False,"error":"Attention is busy"}
+        async with camera_service.attention_lock:
+            companion_service.orienting=True
+            logger.info("ATTENTION START: %s", "initiative" if initiative else "direct reply")
+            try:
+                result=await camera_service.find_and_center(str(uuid4()),wide=True,
+                    yaw_sign=companion_service.settings.camera_yaw_sign,
+                    pitch_sign=companion_service.settings.camera_pitch_sign,
+                    valid=valid,budget=budget or (70 if initiative else 40),target=target)
+                logger.info("ATTENTION RESULT: centered=%s frames=%s",result.get("centered",False),result.get("frames",0))
+                return result
+            finally:
+                companion_service.orienting=False
+    companion_service.camera_busy=lambda:camera_service.busy.locked()
+    companion_service.attention_provider=orient_to_person
+    companion_service.routines=Routines(companion_service,actuator_service,camera_service,task_store)
     actuator_service.companion = companion_service
     configured_token = token
 
@@ -104,7 +131,8 @@ def create_app(token: str | None = None, *, voice_provider=None, timer_store=Non
         if not authorized(authorization):
             raise HTTPException(401, "Invalid device token")
 
-    app.include_router(audio_router(require_token, voice_provider, timers, actuator_service, camera_service, companion_service))
+    app.include_router(audio_router(require_token, voice_provider, timers, actuator_service, camera_service, companion_service, task_store))
+    app.include_router(task_router(require_token,task_store))
     app.include_router(timer_router(require_token, timers, companion_service))
     app.include_router(actuator_router(require_token, actuator_service))
     app.include_router(camera_router(require_token, camera_service))

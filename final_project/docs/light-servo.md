@@ -155,7 +155,7 @@ Each action moves to rest, presses the selected position, returns to rest, and
 stops the PWM. The normal press cycle takes about one second.
 
 Then hold the screen and say **“Light on”** or **“Light off.”** Keep phrases short
-because recording is still limited to two seconds.
+and hold the screen until the entire command is spoken (up to ten seconds with PSRAM).
 
 ## Command architecture and acknowledgments
 

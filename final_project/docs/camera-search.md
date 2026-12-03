@@ -109,7 +109,7 @@ A model-access error is reported with its HTTP status; inspect project access
 before changing credentials.
 
 You can also hold the screen and ask **“What do you see?”** Keep requests short;
-voice recording is still limited to two seconds.
+voice recording now allows up to ten seconds with PSRAM.
 
 ## 4. Enable and test the built-in head motors
 
@@ -271,3 +271,29 @@ Sources: [CoreS3 camera pin map](https://docs.m5stack.com/en/core/CoreS3),
 [vision image inputs](https://developers.openai.com/api/docs/guides/images-vision),
 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs),
 [vision model](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+
+## Verified centering and pre-speech attention
+
+For the newer numeric feedback controller, run `camera_cli.py find --wide --center`.
+This is separate from the original CLI `find --wide`, which stops at a view
+containing a person. With companion `face_before_speech` enabled, voice/MCP find
+requests use the centering controller automatically. Search can also precede a
+direct reply or an eligible unsolicited comment. See [speech attention setup,
+limits and axis calibration](companion.md#find-and-center-before-speaking).
+
+## Diagnosing a failed head move
+
+`head_failed` means the device returned an error, not that the vision model
+failed. Use serial `HEAD MOVE ... yaw=... pitch=...` to identify the requested
+pose. Updated firmware preserves the driver's error and logs:
+
+- `HEAD UART TIMEOUT`: joint, instruction, register, received byte count.
+- `HEAD SERVO STATUS`: checksum-valid nonzero status returned by the servo.
+  Short error packets are recognized even when the original request expected data.
+- `HEAD LIMIT` / `HEAD START LIMIT`: target or starting position outside stored limits.
+- `HEAD TRACKING ERROR` / `HEAD SETTLE TIMEOUT`: feedback did not follow or reach the target.
+- `HEAD MOVE ... interrupted=yes`: a newer interaction canceled the requested movement.
+
+Motion commands are not automatically retried. Bounds, pacing and torque-release
+behavior remain in effect. A successful camera upload and a passing Pi health
+check do not establish that the separate UART head link succeeded.

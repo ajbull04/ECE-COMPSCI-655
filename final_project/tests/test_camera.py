@@ -284,3 +284,121 @@ def test_wide_search_mcp_tool_routes_to_wide_scan(tmp_path):
             assert result["ok"] and result["found"] and result["yaw"] == -70
             assert len(camera.moves) == 4
     asyncio.run(scenario())
+
+
+class AlignmentCamera(ScanCamera):
+    def __init__(self, observations):
+        super().__init__([])
+        self.observations = iter(observations)
+        self.aligner = self.align
+
+    async def align(self, image, question):
+        observation = next(self.observations)
+        if isinstance(observation, Exception):
+            raise observation
+        return observation
+
+
+def alignment(x=0.5, y=0.5, count=1):
+    return {"description": "Test view", "people_count": count,
+            "person_position": "center" if count == 1 else "unknown",
+            "center_x": x if count == 1 else None, "center_y": y if count == 1 else None}
+
+
+def test_centering_verifies_new_image_after_bounded_adjustment():
+    camera = AlignmentCamera([alignment(0.85, 0.9), alignment()])
+    result = asyncio.run(camera.find_and_center("align", wide=False))
+    assert result["ok"] and result["centered"] and result["frames"] == 2
+    assert camera.moves == [(0, 15), (12, 21)]
+    assert result["yaw"] == 12 and camera.last_centered_at > 0
+
+
+@pytest.mark.parametrize("observations,frames", [
+    ([alignment(count=0)] * 5, 5),
+    ([alignment(count=2)], 1),
+    ([alignment(count=None)], 1),
+    ([alignment(0.8), alignment(0.95)], 2),
+    ([alignment(0.8)] * 8, 8),
+    ([VoiceError("Unavailable")], 1),
+    ([{**alignment(), "center_x": 2}], 1),
+    ([{**alignment(), "center_x": None}], 1),
+])
+def test_attention_failures_never_claim_centered_or_keep_scanning(observations, frames):
+    camera = AlignmentCamera(observations)
+    result = asyncio.run(camera.find_and_center("align"))
+    assert not result["ok"] and not result["centered"]
+    assert camera.captures == frames and len(camera.moves) == frames
+    assert camera.last_centered_at == float("-inf")
+    assert all(-75 <= yaw <= 75 and 5 <= pitch <= 35 for yaw,pitch in camera.moves)
+
+
+def test_centering_axis_direction_configuration_and_cancelled_moment():
+    camera = AlignmentCamera([alignment(0.85, 0.9), alignment()])
+    result = asyncio.run(camera.find_and_center("align", wide=False, yaw_sign=-1, pitch_sign=-1))
+    assert result["centered"] and camera.moves == [(0, 15), (-12, 9)]
+    camera = AlignmentCamera([alignment(0.85)])
+    valid = [True]
+    original = camera.aligner
+    async def cancel_after_frame(image, question):
+        observation = await original(image, question)
+        valid[0] = False
+        return observation
+    camera.aligner = cancel_after_frame
+    result = asyncio.run(camera.find_and_center("cancel", valid=lambda:valid[0]))
+    assert not result["centered"] and camera.moves == [(0, 15)]
+
+
+def test_alignment_uses_numeric_structured_output_and_no_unvalidated_coordinates(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-only")
+    def handler(request):
+        payload = json.loads(request.content)
+        schema = payload["text"]["format"]["schema"]
+        assert {"center_x", "center_y"} <= set(schema["required"])
+        assert payload["store"] is False
+        return vision_httpx.Response(200, json=scene_response(alignment()))
+    result = asyncio.run(inspect_scene(b"fake", "Center the person", alignment=True,
+                                      client_factory=vision_client(handler)))
+    assert result["center_x"] == 0.5
+
+
+def test_direct_voice_waits_for_camera_centering_but_keeps_reply_on_failure(tmp_path):
+    async def scenario():
+        events = []
+        async def voice(pcm):
+            events.append("voice")
+            return b"\0\0" * 100
+        for observation, centered in [(alignment(), True), (alignment(count=2), False)]:
+            camera = AlignmentCamera([observation])
+            app = create_app(TOKEN, voice_provider=voice, camera=camera,
+                             timer_store=TimerStore(tmp_path / "voice-attention.db"))
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://testserver") as client:
+                response = await client.post("/audio/assistant", headers={**AUTH,
+                    "Content-Type":"application/octet-stream", "X-Audio-Format":"pcm_s16le_16000_mono"},
+                    content=b"\0\0"*3200)
+                assert response.status_code == 200 and camera.captures == 1
+                assert (camera.last_centered_at > 0) == centered
+        assert events == ["voice", "voice"]
+    asyncio.run(scenario())
+
+
+def test_attention_deadline_stops_sending_commands():
+    async def scenario():
+        camera = AlignmentCamera([])
+        async def slow(image, question):
+            await asyncio.sleep(1)
+            return alignment(0.8)
+        camera.aligner = slow
+        result = await camera.find_and_center("deadline",budget=0.01)
+        assert not result["centered"] and "deadline" in result["error"].lower()
+        assert camera.moves == [(0,15)] and camera.captures == 1
+    asyncio.run(scenario())
+
+
+def test_centering_head_limits_and_invalid_direction_never_send_out_of_range_pose():
+    camera = AlignmentCamera([alignment(0.9)]*12)
+    result = asyncio.run(camera.find_and_center("limit",wide=False,max_frames=12))
+    assert not result["centered"] and "limit" in result["error"].lower()
+    assert camera.moves[-1] == (75,15) and len(camera.moves)==8
+    camera = AlignmentCamera([])
+    result = asyncio.run(camera.find_and_center("bad-axis",yaw_sign=0))
+    assert not result["ok"] and camera.moves == []

@@ -1,4 +1,5 @@
 #include "desk_audio.h"
+#include "audio_limits.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -20,8 +21,8 @@
 #include "alarm_link.h"
 #include "desk_companion.h"
 
-#define SAMPLE_RATE 16000
-#define RECORD_SAMPLES (SAMPLE_RATE * 2)
+#define SAMPLE_RATE DESK_RECORD_RATE
+#define RECORD_SAMPLES DESK_RECORD_SAMPLES
 #define CHUNK_FRAMES 256
 
 typedef enum { AUDIO_STARTING, AUDIO_IDLE, AUDIO_RECORDING, AUDIO_PLAYING, AUDIO_ALARM, AUDIO_INITIATIVE } audio_state_t;
@@ -193,7 +194,7 @@ static esp_err_t record_voice(size_t *count)
             frames_seen++;
         }
         // Bound wall-clock time even if the I2S input clock or stream is wrong.
-        if (xTaskGetTickCount() - started > pdMS_TO_TICKS(3000)) {
+        if (xTaskGetTickCount() - started > pdMS_TO_TICKS((DESK_RECORD_SECONDS+1)*1000)) {
             ESP_LOGW(TAG, "Recording stopped at wall-clock limit");
             break;
         }
@@ -266,7 +267,7 @@ static void audio_task(void *unused)
 #elif CONFIG_DESK_AUDIO_ECHO_ENABLE
     ESP_LOGI(TAG, "AUDIO MODE: Pi HTTPS echo; recordings are sent only after release");
 #endif
-    ESP_LOGI(TAG, "LOCAL AUDIO READY: hold screen and speak; release for playback (max 2 seconds)");
+    ESP_LOGI(TAG, "LOCAL AUDIO READY: hold screen and speak; release for playback (max %d seconds)",DESK_RECORD_SECONDS);
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 #if CONFIG_DESK_COMPANION_ENABLE
@@ -317,7 +318,7 @@ static void audio_task(void *unused)
         size_t count = 0;
         esp_err_t err = record_voice(&count);
         if (atomic_load(&s_pressed)) {
-            ESP_LOGI(TAG, "Recording stopped; release the screen to play it");
+            ESP_LOGW(TAG, "RECORDING LIMIT REACHED: max %d seconds; release and shorten the request if needed",DESK_RECORD_SECONDS);
             while (atomic_load(&s_pressed)) vTaskDelay(pdMS_TO_TICKS(20));
         }
         if (err == ESP_OK && count > 0) {
@@ -396,8 +397,12 @@ esp_err_t desk_audio_start(void)
     esp_codec_dev_cfg_t microphone = {.dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = mic_codec, .data_if = data};
     s_speaker = esp_codec_dev_new(&speaker);
     s_mic = esp_codec_dev_new(&microphone);
-    s_recording = heap_caps_calloc(RECORD_SAMPLES, sizeof(int16_t), MALLOC_CAP_8BIT);
-    ESP_RETURN_ON_FALSE(s_speaker && s_mic && s_recording, ESP_ERR_NO_MEM, TAG, "Audio object or 64 KB recording buffer failed");
+#if CONFIG_SPIRAM
+    s_recording = heap_caps_calloc(RECORD_SAMPLES,sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+#else
+    s_recording = heap_caps_calloc(RECORD_SAMPLES,sizeof(int16_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+#endif
+    ESP_RETURN_ON_FALSE(s_speaker && s_mic && s_recording, ESP_ERR_NO_MEM, TAG, "Audio object or recording buffer allocation failed");
     // Clocks were enabled for codec bring-up. Stop RX until a deliberate press
     // opens the microphone; don't accumulate microphone DMA data while idle.
     ESP_RETURN_ON_ERROR(i2s_channel_disable(s_rx), TAG, "Initial microphone stop failed");

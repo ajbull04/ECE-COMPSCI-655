@@ -3,6 +3,7 @@
 #include "head_motion.h"
 #include "companion_policy.h"
 #include "head_policy.h"
+#include "head_protocol.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 #include <string.h>
@@ -56,16 +57,16 @@ static esp_err_t exchange(uint8_t id, uint8_t instruction, const uint8_t *args,
         int got = uart_read_bytes(UART_NUM_1, input + used, sizeof(input) - used, pdMS_TO_TICKS(10));
         if (got <= 0) continue;
         used += got;
-        for (size_t i = 0; i + 6 + expected <= used; i++) {
-            if (input[i] != 0xff || input[i+1] != 0xff || input[i+2] != id ||
-                input[i+3] != expected + 2 || input[i+4] != 0) continue;
-            uint8_t checksum = 0;
-            for (size_t j = i + 2; j < i + 6 + expected; j++) checksum += input[j];
-            if (checksum != 0xff) continue;
-            if (expected) memcpy(output, input + i + 5, expected);
-            return ESP_OK;
+        uint8_t status=0;
+        int reply=desk_head_reply(input,used,id,expected,output,&status);
+        if(reply<0) {
+            ESP_LOGW(TAG,"HEAD SERVO STATUS: joint=%u instruction=%u register=%u status=0x%02x",id,instruction,count?args[0]:0,status);
+            return ESP_ERR_INVALID_RESPONSE;
         }
+        if(reply>0) return ESP_OK;
     }
+    ESP_LOGW(TAG,"HEAD UART TIMEOUT: joint=%u instruction=%u register=%u received=%u expected_data=%u",
+        id,instruction,count?args[0]:0,(unsigned)used,(unsigned)expected);
     return ESP_ERR_TIMEOUT;
 }
 
@@ -164,9 +165,19 @@ static esp_err_t move_raw(const int targets[2], int tolerance, bool slow)
 {
     int start[2];
     for (int id = 1; id <= 2; id++) {
-        if(targets[id-1]<0 || targets[id-1]>1000 || targets[id-1]<s_minimum[id-1] || targets[id-1]>s_maximum[id-1]) return ESP_ERR_INVALID_ARG;
-        if (read_position(id, &start[id-1]) != ESP_OK) return ESP_FAIL;
-        if(start[id-1]<s_minimum[id-1] || start[id-1]>s_maximum[id-1]) return ESP_ERR_INVALID_STATE;
+        if(targets[id-1]<0 || targets[id-1]>1000 || targets[id-1]<s_minimum[id-1] || targets[id-1]>s_maximum[id-1]) {
+            ESP_LOGW(TAG,"HEAD LIMIT: joint=%d target=%d stored_limits=%d..%d",id,targets[id-1],s_minimum[id-1],s_maximum[id-1]);
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t feedback=read_position(id,&start[id-1]);
+        if(feedback!=ESP_OK) {
+            ESP_LOGW(TAG,"HEAD START FEEDBACK FAILED: joint=%d error=%s",id,esp_err_to_name(feedback));
+            return feedback;
+        }
+        if(start[id-1]<s_minimum[id-1] || start[id-1]>s_maximum[id-1]) {
+            ESP_LOGW(TAG,"HEAD START LIMIT: joint=%d position=%d stored_limits=%d..%d",id,start[id-1],s_minimum[id-1],s_maximum[id-1]);
+            return ESP_ERR_INVALID_STATE;
+        }
     }
     esp_err_t err = torque(1, true);
     if (err == ESP_OK) err = torque(2, true);
@@ -186,7 +197,10 @@ static esp_err_t move_raw(const int targets[2], int tolerance, bool slow)
         int measured[2];
         if(err==ESP_OK) err=read_position(1,&measured[0]);
         if(err==ESP_OK) err=read_position(2,&measured[1]);
-        if(err==ESP_OK && (abs(measured[0]-next[0])>96 || abs(measured[1]-next[1])>96)) return ESP_FAIL;
+        if(err==ESP_OK && (abs(measured[0]-next[0])>96 || abs(measured[1]-next[1])>96)) {
+            ESP_LOGW(TAG,"HEAD TRACKING ERROR: measured=%d/%d waypoint=%d/%d",measured[0],measured[1],next[0],next[1]);
+            return ESP_FAIL;
+        }
     }
     if (err == ESP_OK) err = goal(1, targets[0],slow);
     if (err == ESP_OK) err = goal(2, targets[1],slow);
@@ -202,7 +216,12 @@ static esp_err_t move_raw(const int targets[2], int tolerance, bool slow)
             reached = true; break;
         }
     }
-    return err == ESP_OK && reached ? ESP_OK : ESP_FAIL;
+    if(err!=ESP_OK) return err;
+    if(!reached) {
+        ESP_LOGW(TAG,"HEAD SETTLE TIMEOUT: target=%d/%d tolerance=%d",targets[0],targets[1],tolerance);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
 }
 
 static void release_head(void)
@@ -228,7 +247,7 @@ esp_err_t desk_head_move(int yaw, int pitch)
     esp_err_t err=move_raw(targets,10,true);
     release_head();
     xSemaphoreGive(s_motion_lock);
-    ESP_LOGI(TAG,"HEAD MOVE %s: yaw=%d pitch=%d",err==ESP_OK?"VERIFIED":"FAILED",yaw,pitch);
+    ESP_LOGI(TAG,"HEAD MOVE %s: yaw=%d pitch=%d error=%s interrupted=%s",err==ESP_OK?"VERIFIED":"FAILED",yaw,pitch,esp_err_to_name(err),request_generation!=atomic_load(&s_request_generation)?"yes":"no");
     return err;
 #else
     return ESP_ERR_INVALID_STATE;
@@ -238,7 +257,7 @@ esp_err_t desk_head_move(int yaw, int pitch)
 esp_err_t desk_head_gesture(int yaw_offset, int pitch_offset, unsigned generation)
 {
 #if CONFIG_DESK_HEAD_ENABLE
-    if(!s_ready || yaw_offset < -5 || yaw_offset > 5 || pitch_offset < -5 || pitch_offset > 5 ||
+    if(!s_ready || yaw_offset < -12 || yaw_offset > 12 || pitch_offset < -5 || pitch_offset > 5 ||
        generation!=atomic_load(&s_gesture_generation)) return ESP_ERR_INVALID_STATE;
     if(xSemaphoreTake(s_motion_lock,0)!=pdTRUE) return ESP_ERR_TIMEOUT;
     s_cancellable=true; s_requested_move=false; s_expected_generation=generation;

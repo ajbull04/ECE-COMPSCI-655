@@ -41,7 +41,7 @@ hardware work, or a busy head driver. Eyes can react while listening without
 moving the microphone. Skipped head work is dropped, not played after the user
 finishes talking. On interruption, torque is released; an old return-to-pose
 command is not queued. Gesture targets are measured relative to the current
-pose. Expression cues stay within 5 degrees per axis, inside yaw -75..75 /
+pose. Expression cues stay within 12 degrees yaw and 5 degrees pitch, inside yaw -75..75 /
 pitch 5..35 bounds. Opt-in wide idle looks use the separate range below. No automatic boot pose is commanded.
 
 ## Event and priority design
@@ -69,7 +69,7 @@ to it after generation/context checks. Downloads do not block the cue scheduler.
 Large comment buffers prefer PSRAM and preserve internal heap for Wi-Fi/TLS.
 
 A short screen tap is now a visual interaction. Hold for about **250 ms**, then
-speak when the listening state appears. Clips remain bounded to two seconds.
+speak when the listening state appears. Clips are bounded to ten seconds with PSRAM; legacy builds without PSRAM retain two seconds.
 This avoids sending quick decorative taps to cloud AI. The body touch pads are
 not added as inputs by this implementation; the existing screen is the touch input.
 
@@ -323,7 +323,7 @@ return to the measured starting pose. `look_angle` is the relative excursion
 limits still apply. Pitch stays unchanged. Taps and other direct expressions
 retain their small gestures. A tap cancels a look without replaying its return.
 Focus, quiet hours, recent engagement, cadence and playfulness gates still apply.
-These idle looks do not capture images or call AI.
+These decorative idle looks do not capture images or call AI. Speech attention is a separate event-driven path described below.
 
 For a short demonstration, use `companion_cli.py activity demo`, tap and release
 the robot, then leave it idle. Demo opportunities occur every 8..15 seconds;
@@ -336,3 +336,70 @@ with high playfulness, a wide look can last several seconds. Demo expires after
 
 An AI camera search remains explicitly requested: `camera_cli.py find --wide`
 or say “Search wider for me.” See [camera search](camera-search.md).
+
+## Find and center before speaking
+
+`face_before_speech` defaults to true. Before a direct spoken reply, the backend
+attempts a bounded camera search and visually verifies centering. It may reuse a
+centered observation made within the same voice exchange if it is under five
+seconds old. A new conversation invalidates the previous cached observation
+because idle head movements may have occurred. If vision is unavailable, several
+people are visible, or centering fails, a directly requested answer still plays.
+Alarms bypass camera attention.
+
+For an unsolicited comment, the existing local opportunity and all focus, quiet,
+engagement, cooldown and dismissal gates must pass first. The companion movement
+permission must also be enabled. Only then does the Pi search and center. If no
+single person is confirmed centered, it drops the comment without generating
+speech. No camera request is made from status polling, and there is no continuous
+tracking or camera-based identity/mood inference. Images are transient in RAM;
+this adds paid cloud vision requests on eligible speech events.
+
+Attention checks at most five views (0, -35, 35, -70, 70 degrees yaw), then makes
+small, bounded corrections using normalized image coordinates supplied by the
+vision model. A fresh image must verify each correction. The target is the face
+center, or upper body if no face is visible, within 12% of the image width and
+15% of its height from center. It stops on ambiguity, uncertainty, a lost person,
+a joint limit, diverging corrections, eight total frames, or a deadline. Optional
+attention has up to 70 seconds; direct-reply attention up to 40 seconds while
+respecting the existing 155-second voice deadline. This can add noticeable latency.
+These are build/offline tests, not physical centering calibration.
+
+The Pi sends `attention_busy` to pause idle motion during finding, centering and
+comment preparation. Touch/focus/dismissal cancels an optional speech pipeline;
+checks between camera operations prevent old observations from producing further
+moves. Already delivered physical commands retain their existing once-only ACK
+behavior. `companion_cli.py status` reports `finding_person`.
+
+After syncing the Pi and flashing the firmware, first test with yourself as the
+only person in view, slightly off center:
+
+```bash
+cd ~/desk-assistant
+.venv/bin/python scripts/camera_cli.py find --wide --center
+```
+
+Success must include `"centered": true` after a fresh verification image. If it
+moves farther away, it stops and reports that the camera axis signs need checking.
+Change only the affected axis, then retest:
+
+```bash
+.venv/bin/python scripts/companion_cli.py settings --camera-yaw-sign -1
+# Or, if only vertical correction is reversed:
+.venv/bin/python scripts/companion_cli.py settings --camera-pitch-sign -1
+```
+
+Both signs default to +1; the required directions must be checked on the actual
+camera/mount. The limits remain yaw -75..75 and pitch 5..35. Once centering works:
+
+```bash
+.venv/bin/python scripts/companion_cli.py settings --face-before-speech on --movement on --idle-gestures on --wide-looks on --look-angle 60 --playfulness 1
+```
+
+At playfulness >=0.7, direct visual reactions now include alternating larger
+side glances (up to 10 degrees yaw) and stronger nods (up to 5 degrees pitch).
+The native decorative yaw guard is 12 degrees. Quiet/focus gates and interruption
+still apply. Use `activity demo` for frequent opportunities during video testing;
+it expires after ten minutes. A requested AI response or optional comment is
+preceded by camera attention as described above. To disable automatic speech
+attention while retaining manual search, use `settings --face-before-speech off`.

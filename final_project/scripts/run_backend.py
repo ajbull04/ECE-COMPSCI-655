@@ -38,7 +38,8 @@ def main():
     print("Using persistent pairing token in .device-token (token is not logged)", flush=True)
     os.chdir(ROOT)
     command = [sys.executable, "-m", "uvicorn", "backend.app:app",
-               "--host", args.host, "--port", str(args.port or (8443 if args.tls else 8000)), "--workers", "1"]
+               "--host", args.host, "--port", str(args.port or (8443 if args.tls else 8000)),
+               "--workers", "1", "--timeout-graceful-shutdown", "10"]
     if args.tls:
         cert, key = ROOT / ".tls/server.crt", ROOT / ".tls/server.key"
         if not cert.is_file() or not key.is_file():

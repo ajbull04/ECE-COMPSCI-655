@@ -44,11 +44,11 @@ LOCAL PLAYBACK STARTED
 LOCAL AUDIO CYCLE COMPLETE
 ```
 
-If held longer than two seconds, recording stops at the buffer limit and waits for release before playback. Very short taps may capture no useful audio. Presses during playback do not start or queue a new recording; release and press again after playback finishes.
+At the configured limit (ten seconds with PSRAM, two without), recording stops at the buffer limit and waits for release before playback. Very short taps may capture no useful audio. Presses during playback do not start or queue a new recording; release and press again after playback finishes.
 
 ## Data handling and implementation
 
-No cloud service or audio endpoint is involved. A two-second, 16 kHz, 16-bit mono buffer uses 64,000 bytes of RAM. It is cleared after each test cycle and is not written to flash or uploaded. The input I2S channel is stopped outside capture. The codecs are powered for hardware bring-up, but the application does not continuously collect voice while idle.
+No cloud service or audio endpoint is involved. A ten-second, 16 kHz, 16-bit mono buffer uses 320,000 bytes of PSRAM. Legacy configurations without PSRAM retain a two-second, 64,000-byte internal buffer. It is cleared after each test cycle and is not written to flash or uploaded. The input I2S channel is stopped outside capture. The codecs are powered for hardware bring-up, but the application does not continuously collect voice while idle.
 
 The physical I2S bus uses stereo 16-bit slots at 16 kHz. One microphone channel is selected for the mono test recording; playback duplicates it into both slots. GPIOs are MCLK 0, BCLK 34, LRCK 33, speaker data 13, and microphone data 14. Direct IDF I2S reads/writes use bounded timeouts; hardware codec configuration and volume/gain use Espressif's codec library.
 

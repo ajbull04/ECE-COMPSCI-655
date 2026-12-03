@@ -20,12 +20,14 @@ if __name__ == "__main__":
     move.add_argument("yaw", type=int)
     move.add_argument("pitch", type=int)
     sub.add_parser("look").add_argument("question", nargs="?", default="Describe what is visible.")
-    sub.add_parser("find").add_argument("--wide", action="store_true")
+    find = sub.add_parser("find")
+    find.add_argument("--wide", action="store_true")
+    find.add_argument("--center", action="store_true")
     args = parser.parse_args()
     payload = {"yaw": args.yaw, "pitch": args.pitch} if args.command == "move" else (
         {"question": args.question} if args.command == "look" else {})
     if args.command == "find":
-        payload = {"wide": args.wide}
+        payload = {"wide": args.wide, "center": args.center}
     path = "find-person" if args.command == "find" else args.command
     try:
         host = ipaddress.IPv4Address(args.host)

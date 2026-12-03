@@ -20,7 +20,8 @@ menu "Desk assistant"
         depends on DESK_UI_ENABLE
         default n
         help
-            Play a startup tone. Hold the screen to record up to two seconds,
+            Play a startup tone. Hold the screen to record up to ten seconds with PSRAM (two seconds
+            in legacy configurations without PSRAM),
             then release to play the recording locally by default. Enable the
             HTTPS echo or AI assistant option below to upload deliberately
             recorded clips to the Pi. The event WebSocket is bypassed.
@@ -86,7 +87,8 @@ menu "Desk assistant"
         default n
         help
             Both this switch and the Pi movement setting must permit gestures.
-            Expression offsets are limited to five degrees. Optional Pi wide_looks
+            Expression offsets are limited to twelve degrees yaw and five degrees
+            pitch. Optional Pi wide_looks
             allows slower 10..75 degree horizontal idle looks inside the head
             limits. Touch, alarms and requested head movement interrupt them.
 

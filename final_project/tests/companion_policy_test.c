@@ -2,6 +2,7 @@
 #include <limits.h>
 #include "companion_policy.h"
 #include "head_policy.h"
+#include "head_protocol.h"
 int main(void)
 {
     desk_cadence_t normal=desk_companion_cadence(0), lively=desk_companion_cadence(1), demo=desk_companion_cadence(2);
@@ -25,7 +26,9 @@ int main(void)
     int edge[]={700,732};
     assert(desk_gesture_targets(zero,edge,5,5,target));
     assert(target[0]==700 && target[1]==732); // Clamp to pre-existing absolute limits.
-    assert(!desk_gesture_targets(zero,base,6,0,target));
+    assert(desk_gesture_targets(zero,base,12,5,target));
+    assert(target[0]==418 && target[1]==700);
+    assert(!desk_gesture_targets(zero,base,13,0,target));
     assert(!desk_gesture_targets(zero,base,INT_MIN,0,target));
     int invalid[]={701,684};
     assert(!desk_gesture_targets(zero,invalid,0,1,target));
@@ -44,5 +47,17 @@ int main(void)
         int p=desk_head_waypoint(220,700,ms,7500);
         assert(p>=previous && p<=700 && p-previous<=2); previous=p;
     }
+    uint8_t reply[]={255,255,1,4,0,1,204,45}, out[2],status=0;
+    assert(desk_head_reply(reply,sizeof(reply),1,2,out,&status)==1);
+    assert(out[0]==1 && out[1]==204 && status==0);
+    assert(desk_head_reply(reply,sizeof(reply)-1,1,2,out,&status)==0);
+    assert(desk_head_reply(reply,sizeof(reply),2,2,out,&status)==0);
+    uint8_t error_reply[]={255,255,1,2,32,220};
+    assert(desk_head_reply(error_reply,sizeof(error_reply),1,2,out,&status)==-1);
+    assert(status==32); // A short servo error response is not a UART timeout.
+    error_reply[5]=0;
+    assert(desk_head_reply(error_reply,sizeof(error_reply),1,2,out,&status)==0);
+    uint8_t ack[]={255,255,2,2,0,251};
+    assert(desk_head_reply(ack,sizeof(ack),2,0,NULL,&status)==1);
     return 0;
 }

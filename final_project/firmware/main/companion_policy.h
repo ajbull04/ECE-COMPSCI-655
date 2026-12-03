@@ -34,7 +34,7 @@ static inline bool desk_tag_gate_step(desk_tag_gate_t *gate,bool present)
 static inline bool desk_gesture_targets(const int zero[2],const int base[2],
         int yaw_offset,int pitch_offset,int target[2])
 {
-    if(yaw_offset < -5 || yaw_offset > 5 || pitch_offset < -5 || pitch_offset > 5) return false;
+    if(yaw_offset < -12 || yaw_offset > 12 || pitch_offset < -5 || pitch_offset > 5) return false;
     for(int i=0;i<2;i++) if(zero[i]<0||zero[i]>1000) return false;
     int minimum[]={zero[0]-75*16/5,zero[1]+5*16/5};
     int maximum[]={zero[0]+75*16/5,zero[1]+35*16/5};

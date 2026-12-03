@@ -1,6 +1,7 @@
 """Bounded authenticated HTTPS endpoints for PCM echo and cloud voice."""
 import asyncio
 import logging
+import time
 
 from backend.timer_tools import TimerTools
 from backend.voice import MAX_REPLY_BYTES, VoiceError, openai_reply
@@ -8,7 +9,7 @@ from backend.voice import MAX_REPLY_BYTES, VoiceError, openai_reply
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 logger = logging.getLogger("uvicorn.error")
-MAX_AUDIO_BYTES = 64000  # 2 seconds, 16 kHz, mono, signed 16-bit little-endian
+MAX_AUDIO_BYTES = 320000  # 10 seconds, 16 kHz, mono, signed 16-bit little-endian
 
 
 async def read_pcm(request: Request):
@@ -25,13 +26,13 @@ async def read_pcm(request: Request):
         except ValueError:
             raise HTTPException(400, "Invalid content length")
         if size < 0 or size > MAX_AUDIO_BYTES:
-            raise HTTPException(413, "Audio clip exceeds two-second limit")
+            raise HTTPException(413, "Audio clip exceeds ten-second limit")
 
     async def collect():
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > MAX_AUDIO_BYTES:
-                raise HTTPException(413, "Audio clip exceeds two-second limit")
+                raise HTTPException(413, "Audio clip exceeds ten-second limit")
             body.extend(chunk)
         return bytes(body)
 
@@ -44,7 +45,7 @@ async def read_pcm(request: Request):
     return pcm
 
 
-def audio_router(require_token, voice_provider=None, timer_store=None, actuators=None, camera=None, companion=None):
+def audio_router(require_token, voice_provider=None, timer_store=None, actuators=None, camera=None, companion=None, tasks=None):
     router = APIRouter()
     busy = asyncio.Lock()
 
@@ -61,6 +62,8 @@ def audio_router(require_token, voice_provider=None, timer_store=None, actuators
         pcm = await read_pcm(request)
         if len(pcm) < 3200:
             raise HTTPException(422, "Hold the screen for at least 100 ms")
+        if camera is not None:
+            camera.last_centered_at=float("-inf") # Ambient looks may have moved since the previous conversation.
         if companion is not None:
             companion.interact()
         if busy.locked():
@@ -68,11 +71,23 @@ def audio_router(require_token, voice_provider=None, timer_store=None, actuators
         async with busy:
             try:
                 async def generate():
+                    began=time.monotonic()
                     if voice_provider:
-                        return await voice_provider(pcm)
-                    async with TimerTools(timer_store, actuators=actuators, camera=camera, companion=companion) as tools:
-                        return await openai_reply(pcm, tools=tools,
-                            personality=companion.settings.model_dump() if companion else None)
+                        reply=await voice_provider(pcm)
+                    else:
+                        async with TimerTools(timer_store, actuators=actuators, camera=camera, companion=companion, tasks=tasks) as tools:
+                            reply=await openai_reply(pcm, tools=tools,
+                                personality=companion.settings.model_dump() if companion else None)
+                    # Keep the existing firmware HTTP deadline. Direct replies still
+                    # play if attention fails; optional comments require confirmed centering.
+                    remaining=min(40,150-(time.monotonic()-began))
+                    if companion and companion.settings.face_before_speech and companion.attention_provider and remaining>=3:
+                        try:
+                            attention=await asyncio.wait_for(companion.attention_provider(budget=remaining),remaining)
+                            logger.info("REPLY ATTENTION: centered=%s",attention.get("centered",False))
+                        except Exception:
+                            logger.info("REPLY ATTENTION: unavailable; delivering requested reply")
+                    return reply
 
                 reply = await asyncio.wait_for(generate(), timeout=155)
                 if not reply or len(reply) % 2 or len(reply) > MAX_REPLY_BYTES:

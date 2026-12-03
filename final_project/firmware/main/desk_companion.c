@@ -37,7 +37,7 @@ static unsigned s_cue_generation;
 static atomic_uint s_interrupt;
 static atomic_bool s_ready;
 static bool s_focus, s_quiet = true, s_idle_gestures, s_movement, s_leds, s_speech_allowed;
-static bool s_wide_looks, s_requested_wide;
+static bool s_wide_looks, s_requested_wide, s_attention_busy;
 static int s_look_angle=45;
 static int s_playfulness = 50;
 static unsigned s_activity_level;
@@ -158,7 +158,7 @@ static void companion_task(void *unused)
 #if CONFIG_DESK_COMPANION_GESTURES_ENABLE
         int look_angle=s_look_angle;
 #endif
-        bool focus = s_focus, quiet = s_quiet, idle_gestures = s_idle_gestures;
+        bool focus = s_focus, quiet = s_quiet, idle_gestures = s_idle_gestures, attention_busy=s_attention_busy;
         bool leds = s_leds;
 #if CONFIG_DESK_COMPANION_GESTURES_ENABLE
         bool movement = s_movement;
@@ -187,7 +187,7 @@ static void companion_task(void *unused)
             ESP_LOGI(TAG, "CUE: %s (activity preserved)", CUES[cue]);
         }
         const char *activity = desk_ui_activity();
-        bool idle = !desk_head_busy() && desk_audio_idle() && (!strcmp(activity, "idle") || !strcmp(activity, "focusing") || !strcmp(activity, "sleeping"));
+        bool idle = !attention_busy && !desk_head_busy() && desk_audio_idle() && (!strcmp(activity, "idle") || !strcmp(activity, "focusing") || !strcmp(activity, "sleeping"));
         // Eye overlays preserve the actual activity. Head work is eligible only
         // at its scheduled beat while idle; skipped work is never deferred.
         if (!strcmp(activity,"alarm") || now - began > (wide_cue?11000:2400)) {
@@ -206,6 +206,11 @@ static void companion_task(void *unused)
                 head_job_t job = {.yaw = cue == CUE_PLAYFUL ? 5 : cue == CUE_CONFUSED ? 2 : 0,
                     .pitch = cue == CUE_DELIGHTED ? 3 : 2, .interrupt = atomic_load(&s_interrupt),
                     .generation = desk_head_gesture_generation(), .wide=wide_cue};
+                if(playfulness>=70 && !wide_cue) {
+                    job.yaw=cue==CUE_PLAYFUL?10:cue==CUE_CONFUSED?5:cue==CUE_CURIOUS?4:0;
+                    if(esp_random()&1) job.yaw=-job.yaw;
+                    job.pitch=cue==CUE_DELIGHTED?5:3;
+                }
                 if(wide_cue) { job.yaw=(esp_random()&1)?look_angle:-look_angle; job.pitch=0; }
                 xQueueOverwrite(s_head_jobs, &job);
             }
@@ -383,6 +388,8 @@ void desk_companion_context(const cJSON *context, int64_t request_ms)
     const cJSON *movement=cJSON_GetObjectItemCaseSensitive(context,"movement"), *leds=cJSON_GetObjectItemCaseSensitive(context,"leds");
     const cJSON *idle=cJSON_GetObjectItemCaseSensitive(context,"idle_gestures"), *play=cJSON_GetObjectItemCaseSensitive(context,"playfulness");
     const cJSON *speech=cJSON_GetObjectItemCaseSensitive(context,"unsolicited_speech");
+    const cJSON *attention=cJSON_GetObjectItemCaseSensitive(context,"attention_busy");
+    if(attention && !cJSON_IsBool(attention)) return;
     const cJSON *wide=cJSON_GetObjectItemCaseSensitive(context,"wide_looks");
     const cJSON *angle=cJSON_GetObjectItemCaseSensitive(context,"look_angle");
     if(wide && !cJSON_IsBool(wide)) return;
@@ -398,10 +405,11 @@ void desk_companion_context(const cJSON *context, int64_t request_ms)
         !cJSON_IsNumber(play)||play->valuedouble!=play->valueint||play->valueint<0||play->valueint>100) return;
     portENTER_CRITICAL(&s_lock);
     bool cancel = (cJSON_IsTrue(focus)&&!s_focus)||(cJSON_IsTrue(quiet)&&!s_quiet)||(!cJSON_IsTrue(movement)&&s_movement)||
-        (!cJSON_IsTrue(speech)&&s_speech_allowed) || (!cJSON_IsTrue(wide)&&s_wide_looks);
+        (!cJSON_IsTrue(speech)&&s_speech_allowed) || (!cJSON_IsTrue(wide)&&s_wide_looks) || (cJSON_IsTrue(attention)&&!s_attention_busy);
     s_focus=cJSON_IsTrue(focus); s_quiet=cJSON_IsTrue(quiet); s_movement=cJSON_IsTrue(movement);
     s_leds=cJSON_IsTrue(leds); s_idle_gestures=cJSON_IsTrue(idle); s_playfulness=play->valueint;
     s_speech_allowed=cJSON_IsTrue(speech);
+    s_attention_busy=cJSON_IsTrue(attention);
     s_wide_looks=cJSON_IsTrue(wide); s_look_angle=angle?angle->valueint:45;
     s_activity_level=level;
     s_context_at=esp_timer_get_time()/1000;

@@ -59,7 +59,7 @@ cd /Users/ajbull/ECE655/ECE-COMPSCI-655/final_project/firmware
 idf.py -p /dev/cu.usbmodem11301 flash monitor
 ```
 
-Wait for `LOCAL AUDIO READY`, then hold the screen, speak a short phrase, and release. The limit is still two seconds.
+Wait for `LOCAL AUDIO READY`, then hold the screen, speak a short phrase, and release. The capture limit is ten seconds with PSRAM, or two seconds in legacy configurations without it.
 
 Expected behavior:
 

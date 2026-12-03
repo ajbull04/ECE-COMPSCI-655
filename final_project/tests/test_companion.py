@@ -417,3 +417,79 @@ def test_wide_look_settings_are_opt_in_bounded_and_sent_to_device(tmp_path):
     for invalid in (9, 76, True, 45.5):
         with pytest.raises(ValidationError):
             Settings(look_angle=invalid)
+
+
+def test_optional_speech_requires_centered_person_before_generation(tmp_path):
+    async def scenario():
+        calls = []
+        async def provider(context):
+            calls.append("speech")
+            return b"\0\0" * 100
+        p, now, _ = policy(tmp_path, provider)
+        async def attention(**kwargs):
+            assert kwargs["initiative"] and kwargs["valid"]()
+            calls.append("camera")
+            return {"centered": False}
+        p.attention_provider = attention
+        p.settings.movement = True
+        p.poll(report("idle_opportunity"))
+        await p.generating
+        assert calls == ["camera"] and p.comment is None and not p.seeking
+        p.last_attempt = 0
+        async def centered(**kwargs):
+            calls.append("camera")
+            now[0] += 20
+            p.last_seen = now[0]
+            return {"centered": True}
+        p.attention_provider = centered
+        p.poll(report("idle_opportunity", seq=2))
+        await p.generating
+        assert calls == ["camera", "camera", "speech"]
+        assert p.comment is not None and p.comment["expires"] == now[0] + 12
+        context = p.poll(report())
+        assert context["attention_busy"] and not p.seeking
+    asyncio.run(scenario())
+
+
+def test_touch_cancels_attention_and_prevents_optional_speech(tmp_path):
+    async def scenario():
+        calls = []
+        started = asyncio.Event()
+        async def provider(context):
+            calls.append("speech")
+            return b"\0\0" * 100
+        async def attention(**kwargs):
+            started.set()
+            await asyncio.Event().wait()
+        p, _, _ = policy(tmp_path, provider)
+        p.attention_provider = attention
+        p.settings.movement = True
+        p.poll(report("idle_opportunity"))
+        task = p.generating
+        await started.wait()
+        assert p.seeking and p.poll(report())["attention_busy"]
+        p.poll(report("tap", seq=2))
+        await task
+        assert not calls and not p.seeking and p.comment is None and p.generating is None
+    asyncio.run(scenario())
+
+
+def test_automatic_camera_attention_respects_movement_permission(tmp_path):
+    async def scenario():
+        async def forbidden(*args, **kwargs):
+            pytest.fail("Movement-disabled optional speech must not invoke camera or speech")
+        p, _, _ = policy(tmp_path, forbidden)
+        p.attention_provider=forbidden
+        p.poll(report("idle_opportunity"))
+        await p.generating
+        assert p.comment is None and not p.seeking
+    asyncio.run(scenario())
+
+
+def test_manual_camera_work_suppresses_idle_motion_in_device_context(tmp_path):
+    p, _, _ = policy(tmp_path)
+    p.camera_busy = lambda: True
+    assert p.poll(report())["attention_busy"]
+    assert p.status()["finding_person"]
+    p.camera_busy = lambda: False
+    assert not p.poll(report())["attention_busy"]

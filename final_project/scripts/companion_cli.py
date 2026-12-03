@@ -19,13 +19,17 @@ def main():
     sub.add_parser("activity").add_argument("level", choices=["normal", "lively", "demo"])
     sub.add_parser("cue").add_argument("expression", choices=["curious", "focused", "confused", "delighted", "playful"])
     sub.add_parser("focus").add_argument("seconds", type=int)
-    for name in ("finish-focus", "cancel-focus", "dismiss"):
+    for name in ("finish-focus", "cancel-focus", "dismiss", "check-focus"):
         sub.add_parser(name)
     settings = sub.add_parser("settings")
     for key in ("playfulness", "talkativeness"):
         settings.add_argument("--" + key, type=float)
-    for key in ("movement", "leds", "idle-gestures", "quiet-hours", "wide-looks"):
+    for key in ("movement", "leds", "idle-gestures", "quiet-hours", "wide-looks", "face-before-speech", "arrival-routine", "focus-phone-checks"):
         settings.add_argument("--" + key, choices=["on", "off"])
+    for key in ("arrival-cooldown-seconds","focus-check-seconds","phone-warning-cooldown-seconds"):
+        settings.add_argument("--"+key,type=int)
+    settings.add_argument("--camera-yaw-sign", type=int, choices=[-1,1])
+    settings.add_argument("--camera-pitch-sign", type=int, choices=[-1,1])
     settings.add_argument("--look-angle", type=int)
     settings.add_argument("--quiet-start", type=int)
     settings.add_argument("--quiet-end", type=int)
@@ -60,6 +64,8 @@ def main():
         result = request("focus", {"duration_seconds": args.seconds})
     elif args.command in ("finish-focus", "cancel-focus"):
         result = request("focus/" + ("finish" if args.command == "finish-focus" else "cancel"), {})
+    elif args.command == "check-focus":
+        result = request("check-focus", {})
     elif args.command == "dismiss":
         result = request("dismiss", {})
     else:
@@ -67,7 +73,7 @@ def main():
         for key in body:
             value = getattr(args, key, None)
             if value is not None:
-                body[key] = value == "on" if key in ("movement", "leds", "idle_gestures", "quiet_hours", "wide_looks") else value
+                body[key] = value == "on" if key in ("movement", "leds", "idle_gestures", "quiet_hours", "wide_looks", "face_before_speech", "arrival_routine", "focus_phone_checks") else value
         result = request("settings", body, "PUT")
     print(json.dumps(result, indent=2))
     return 0 if result.get("ok") else 1

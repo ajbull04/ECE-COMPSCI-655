@@ -6,7 +6,7 @@ This milestone replaces the HTTPS echo with an AI-generated spoken answer:
 
 The Pi uses `gpt-realtime-2.1-mini` over a server-side authenticated WebSocket.
 This is speech-to-speech: separate transcription and text-to-speech services are
-not needed. The Pi resamples the two-second recording to 24 kHz before sending it.
+not needed. The Pi resamples the recording (up to ten seconds with PSRAM) to 24 kHz before sending it.
 It collects the complete reply, then returns raw PCM with a content length.
 StackChan plays 256-sample chunks directly to its speaker rather than allocating
 a complete reply buffer. This is not live full-duplex conversation: playback
